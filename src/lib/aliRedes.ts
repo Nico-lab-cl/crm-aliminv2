@@ -12,6 +12,7 @@ import {
   AUTO_SOURCE,
   EVENTO_SOURCE,
   anotar,
+  enviarPlantilla,
   esCuentaDePrueba,
   graph,
   guardar,
@@ -22,6 +23,55 @@ import {
   unirConChat,
   type Entrada,
 } from "./respuestaAutomatica";
+
+/* ── Enlaces como botón (Patricio y Nicolás, 29-11-2026) ─────────────────
+ * Un enlace suelto en el chat se ve sospechoso: en Instagram y Facebook cada
+ * enlace que escribe Ali sale como botón bajo su texto. Misma lógica que
+ * src/lib/ali/enlaces.ts del sitio (chat web y /probar-ali). */
+export function tituloDeEnlace(url: string): string {
+  const u = url.toLowerCase();
+  if (/google\.[a-z.]+\/maps|maps\.app\.goo\.gl|goo\.gl\/maps/.test(u)) return "Ver en Google Maps";
+  if (/\/agendar-visita/.test(u)) return "Agendar visita";
+  if (/\/pagar\//.test(u)) return "Pagar reserva";
+  if (/\/reservar/.test(u)) return "Reservar terreno";
+  if (/libertad-y-alegria/.test(u)) return "Ver el proyecto";
+  if (/\/brochure|\/b\//.test(u)) return "Ver brochure";
+  if (/\/documentos\//.test(u)) return "Abrir documento";
+  return "Abrir enlace";
+}
+
+export function separarEnlaces(texto: string): { texto: string; enlaces: { titulo: string; url: string }[] } {
+  const enlaces: { titulo: string; url: string }[] = [];
+  const limpio = texto
+    .replace(/https?:\/\/[^\s<>"]+/g, (crudo) => {
+      const url = crudo.replace(/[.,;:!?)\]]+$/, "");
+      if (!enlaces.some((e) => e.url === url) && enlaces.length < 3) enlaces.push({ titulo: tituloDeEnlace(url), url });
+      return crudo.slice(url.length);
+    })
+    .replace(/[ \t]+([.,;:!?])/g, "$1")
+    .replace(/[ \t]+\n/g, "\n")
+    .replace(/[ \t]{2,}/g, " ")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+  const mapas = enlaces.filter((e) => e.titulo === "Ver en Google Maps");
+  if (mapas.length > 1) {
+    for (const e of mapas) {
+      if (/lomas/i.test(e.url)) e.titulo = "Mapa Lomas del Mar";
+      else if (/arena/i.test(e.url)) e.titulo = "Mapa Arena y Sol";
+    }
+  }
+  return { texto: limpio, enlaces };
+}
+
+/** Manda una burbuja de Ali por Messenger/Instagram: si trae enlaces, como botón. */
+async function enviarBurbujaMeta(psid: string, texto: string) {
+  const { texto: limpio, enlaces } = separarEnlaces(texto);
+  if (enlaces.length && limpio) {
+    const { res } = await enviarPlantilla({ recipient: { id: psid }, messaging_type: "RESPONSE" }, { texto: limpio, enlaces });
+    return res;
+  }
+  return graph("/me/messages", { recipient: { id: psid }, messaging_type: "RESPONSE", message: { text: texto.slice(0, 1900) } });
+}
 
 /**
  * Ali conversando en Instagram y Facebook (decisión de Nicolás, 11-11-2026).
@@ -371,7 +421,9 @@ async function responder(a: AvisoMeta) {
       if (m.text.startsWith("(Respuesta pública")) return [];
       const texto = m.text.replace(/^\[Portada del brochure\]\s*/, "");
       // El brochure del primer contacto va marcado: Ali no lo cuenta como que ya se presentó.
-      return [{ de: "ali", texto: m.sourceType === AUTO_SOURCE ? `[Mensaje automático con el brochure] ${texto}` : texto }];
+      // Sin el "[Botón: …]" que se guarda para el asesor: a Ali le basta el texto.
+      const sinBotones = texto.replace(/\n\[Botón: [^\]]*\][^\n]*/g, "");
+      return [{ de: "ali", texto: m.sourceType === AUTO_SOURCE ? `[Mensaje automático] ${sinBotones}` : texto }];
     }
     if (m.senderType === "advisor") return [{ de: "asesor", texto: m.text }];
     return [];
@@ -462,11 +514,7 @@ async function responder(a: AvisoMeta) {
         await dormir(PAUSA_ENTRE_BURBUJAS_MS);
         if (await asesorEscribioDesde(conv.id, inicio)) return;
       }
-      const msg = await graph("/me/messages", {
-        recipient: { id: conv.psid },
-        messaging_type: "RESPONSE",
-        message: { text: r.burbujas[i].slice(0, 1900) },
-      });
+      const msg = await enviarBurbujaMeta(conv.psid, r.burbujas[i]);
       recordar(msg.message_id);
       await guardar(conversationId, r.burbujas[i], msg.message_id, fuente(i, r.burbujas.length));
     }
@@ -480,13 +528,12 @@ async function responder(a: AvisoMeta) {
         recordar(msg.message_id);
         return msg.message_id as string;
       } catch (error) {
-        // Instagram no siempre acepta PDF como adjunto: va el enlace.
-        console.error(`[ali-redes] ${d.nombre} no salió como adjunto en ${plataforma}, va como enlace:`, error);
-        const msg = await graph("/me/messages", {
-          recipient: { id: conv.psid },
-          messaging_type: "RESPONSE",
-          message: { text: `📎 ${d.nombre} ${d.url}` },
-        });
+        // Instagram no siempre acepta PDF como adjunto: va con un botón para abrirlo.
+        console.error(`[ali-redes] ${d.nombre} no salió como adjunto en ${plataforma}, va como botón:`, error);
+        const { res: msg } = await enviarPlantilla(
+          { recipient: { id: conv.psid }, messaging_type: "RESPONSE" },
+          { texto: `📎 ${d.nombre}`, enlaces: [{ titulo: d.tipo === "pdf" ? "Abrir PDF" : "Ver imagen", url: d.url }] }
+        );
         recordar(msg.message_id);
         return msg.message_id as string;
       }

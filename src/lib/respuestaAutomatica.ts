@@ -188,20 +188,24 @@ export interface Plantilla {
   /** Portada del brochure para mandar como imagen antes del texto (solo DM). */
   imagen: string | null;
   publica: string;
-  /** Botones de respuesta rápida bajo el texto (solo con Ali, que es quien los responde). */
+  /** Botones de respuesta (solo con Ali, que es quien los responde). Al tocarlos llega su título como mensaje. */
   botones?: string[];
+  /** Enlaces que van como botón, no como URL en el texto (Patricio, 29-11-2026). */
+  enlaces?: { titulo: string; url: string }[];
 }
 
 /**
- * Botones de respuesta rápida (prueba del 20-11-2026). Meta no dice si se
- * pueden mandar en la respuesta privada a un comentario: si los rechaza, el
- * mensaje se reenvía sin botones (enviarConBotones). Al tocar uno, al webhook
- * llega como un mensaje de texto con el título y Ali lo responde como
- * cualquier otro. Máximo 20 caracteres por título. Se apagan con
- * RESPUESTA_AUTO_BOTONES=false.
+ * Con Ali, quien comenta recibe primero una pregunta con un botón "Sí,
+ * envíamela", sin enlaces (Patricio y Nicolás, 29-11-2026: el "pincha aquí"
+ * con un link se veía extraño y la gente desconfía de los links). Si toca el
+ * botón (o contesta que sí), Ali le manda la información y el brochure en PDF.
+ * Tocar el botón cuenta como respuesta, así que abre la ventana de 24 h que
+ * Meta exige para seguir escribiéndole. Se apagan con RESPUESTA_AUTO_BOTONES=false
+ * (queda la misma pregunta, sin botón).
  */
-const BOTONES = ["💰 Precios", "📍 Ubicación", "📅 Agendar visita"];
+const BOTON_SI = "Sí, envíamela";
 const botonesActivos = () => process.env.RESPUESTA_AUTO_BOTONES !== "false";
+const PREGUNTA_INFO = "¿Quieres que te enviemos la información con precios y formas de pago?";
 
 export function plantilla(
   categoria: Categoria,
@@ -209,44 +213,53 @@ export function plantilla(
 ): Plantilla | null {
   const l = (ruta: string) => enlace(ruta, ctx.plataforma, ctx.via, categoria, ctx.conversationId);
   const hola = saludo(ctx.nombre);
-  // Con Ali encendida (aliRedes.ts) la conversación sigue con ella, no con un asesor.
-  // Con Ali, una pregunta concreta para que responda (el enlace ya trae todo y
-  // casi nadie escribía: 3% en Facebook, análisis del 20-11-2026). Calza con o
-  // sin botones.
-  const cierre = ctx.conAli
-    ? "¿Qué te gustaría saber primero? 👇"
-    : "¿Tienes alguna duda? Escríbenos por aquí mismo y un asesor te responde 😊";
-  const botones = ctx.conAli && botonesActivos() ? BOTONES : undefined;
-  const cierreVisita = ctx.conAli
-    ? "Si prefieres, escríbenos por aquí y con gusto te ayudamos a agendar tu visita 😊"
-    : "Un asesor te escribe por aquí para coordinar 😊";
   const publica = PUBLICAS[Math.floor(Math.random() * PUBLICAS.length)];
 
+  if (ctx.conAli) {
+    const botones = botonesActivos() ? [BOTON_SI] : undefined;
+    switch (categoria) {
+      case "lomas":
+        return { texto: `${hola} Gracias por tu interés en Lomas del Mar 🌲\n${PREGUNTA_INFO}`, imagen: null, publica, botones };
+      case "arena":
+        return { texto: `${hola} Gracias por tu interés en Arena y Sol ☀️\n${PREGUNTA_INFO}`, imagen: null, publica, botones };
+      case "general":
+        return { texto: `${hola} Gracias por tu interés en nuestros terrenos en El Tabo 🌊\n${PREGUNTA_INFO}`, imagen: null, publica, botones };
+      case "visita":
+        return {
+          texto: `${hola} ¡Claro que puedes venir a conocer los terrenos! 📅\nElige el día de tu visita en el botón de abajo, o escríbenos por aquí y te ayudamos a agendarla 😊`,
+          imagen: null,
+          publica,
+          enlaces: [{ titulo: "Agendar visita", url: l("/agendar-visita") }],
+        };
+      default:
+        return null;
+    }
+  }
+
+  // Sin Ali (la conversación la sigue un asesor): el brochure con su enlace, como antes.
+  const cierre = "¿Tienes alguna duda? Escríbenos por aquí mismo y un asesor te responde 😊";
   switch (categoria) {
     case "lomas":
       return {
         texto: `${hola} Qué bueno que te interesó Lomas del Mar 🌲\nSon terrenos de 200 y 390 m² en El Tabo, cerca de la playa.\n\nPincha aquí para ver toda la información 👇\n${l("/brochure/lomas-del-mar")}\n\n${cierre}`,
         imagen: `${SITIO}/brochures/lomas-del-mar/portada.jpg`,
         publica,
-        botones,
       };
     case "arena":
       return {
         texto: `${hola} Qué bueno que te interesó Arena y Sol ☀️\nSon terrenos de 200 m² en El Tabo, cerca de la playa.\n\nPincha aquí para ver toda la información 👇\n${l("/brochure/arena-y-sol")}\n\n${cierre}`,
         imagen: `${SITIO}/brochures/arena-y-sol/portada.jpg`,
         publica,
-        botones,
       };
     case "general":
       return {
         texto: `${hola} Gracias por escribirnos.\nTenemos terrenos en El Tabo, cerca de la playa, en dos proyectos:\n\n🌲 Lomas del Mar (200 y 390 m²)\nPincha aquí para ver toda la información 👇\n${l("/brochure/lomas-del-mar")}\n\n☀️ Arena y Sol (200 m²)\nPincha aquí para ver toda la información 👇\n${l("/brochure/arena-y-sol")}\n\n${cierre}`,
         imagen: null,
         publica,
-        botones,
       };
     case "visita":
       return {
-        texto: `${hola} ¡Claro que puedes venir a conocer los terrenos!\n\n📅 Pincha aquí para elegir el día de tu visita 👇\n${l("/agendar-visita")}\n\nSi quieres ver la información antes:\n🌲 Lomas del Mar 👉 ${l("/brochure/lomas-del-mar")}\n☀️ Arena y Sol 👉 ${l("/brochure/arena-y-sol")}\n\n${cierreVisita}`,
+        texto: `${hola} ¡Claro que puedes venir a conocer los terrenos!\n\n📅 Pincha aquí para elegir el día de tu visita 👇\n${l("/agendar-visita")}\n\nSi quieres ver la información antes:\n🌲 Lomas del Mar 👉 ${l("/brochure/lomas-del-mar")}\n☀️ Arena y Sol 👉 ${l("/brochure/arena-y-sol")}\n\nUn asesor te escribe por aquí para coordinar 😊`,
         imagen: null,
         publica,
       };
@@ -281,27 +294,72 @@ export async function graph(path: string, body: unknown, base = GRAPH, token = p
 }
 
 /**
- * Manda un texto con botones de respuesta rápida; si Meta los rechaza, lo
- * reenvía sin botones para que nadie se quede sin respuesta. `botones` dice
- * con qué salió de verdad.
+ * Manda la plantilla con sus botones. Meta no dice qué acepta la respuesta
+ * privada a un comentario, así que se prueba en orden y se baja al siguiente si
+ * la rechaza:
+ * - con enlaces: plantilla de botones (el enlace no se ve, es un botón);
+ * - con respuestas: botones de respuesta rápida (al tocarlo llega como texto,
+ *   no hace falta otra suscripción del webhook) y si no, plantilla con botón de
+ *   postback (llega como messaging_postbacks, ver webhooks/meta);
+ * - al final, solo texto (con los enlaces escritos, si había).
+ * `forma` dice con qué salió de verdad, para la nota del asesor.
  */
-async function enviarConBotones(destino: Record<string, unknown>, texto: string, botones?: string[]) {
-  if (botones?.length) {
+export async function enviarPlantilla(
+  destino: Record<string, unknown>,
+  p: Pick<Plantilla, "texto" | "botones" | "enlaces">
+): Promise<{ res: any; forma: "botones" | "respuestas" | "texto" }> {
+  const respuestas = p.botones || [];
+  const enlaces = p.enlaces || [];
+  const plantillaBotones = () =>
+    graph("/me/messages", {
+      ...destino,
+      message: {
+        attachment: {
+          type: "template",
+          payload: {
+            template_type: "button",
+            text: p.texto.slice(0, 640),
+            buttons: [
+              ...enlaces.map((e) => ({ type: "web_url", url: e.url, title: e.titulo.slice(0, 20) })),
+              ...respuestas.map((title, i) => ({ type: "postback", title: title.slice(0, 20), payload: `AUTO_BOTON_${i + 1}` })),
+            ].slice(0, 3),
+          },
+        },
+      },
+    });
+  if (enlaces.length) {
+    try {
+      return { res: await plantillaBotones(), forma: "botones" };
+    } catch (error) {
+      console.error("[auto] Meta rechazó la plantilla con botones, va en texto:", error);
+    }
+  } else if (respuestas.length) {
     try {
       const res = await graph("/me/messages", {
         ...destino,
         message: {
-          text: texto,
-          quick_replies: botones.map((title, i) => ({ content_type: "text", title, payload: `AUTO_BOTON_${i + 1}` })),
+          text: p.texto,
+          quick_replies: respuestas.map((title, i) => ({ content_type: "text", title: title.slice(0, 20), payload: `AUTO_BOTON_${i + 1}` })),
         },
       });
-      return { res, botones: true };
+      return { res, forma: "respuestas" };
     } catch (error) {
-      console.error("[auto] Meta rechazó los botones, reenvío sin botones:", error);
+      console.error("[auto] Meta rechazó las respuestas rápidas, pruebo con botón:", error);
+    }
+    try {
+      return { res: await plantillaBotones(), forma: "botones" };
+    } catch (error) {
+      console.error("[auto] Meta rechazó el botón, va solo el texto:", error);
     }
   }
-  const res = await graph("/me/messages", { ...destino, message: { text: texto } });
-  return { res, botones: false };
+  const texto = [p.texto, ...enlaces.map((e) => `${e.titulo} 👉 ${e.url}`)].join("\n\n");
+  return { res: await graph("/me/messages", { ...destino, message: { text: texto } }), forma: "texto" };
+}
+
+/** Lo que se guarda en la conversación: el texto y, aparte, los botones que llevaba. */
+function textoGuardado(p: Pick<Plantilla, "texto" | "botones" | "enlaces">) {
+  const extra = [...(p.enlaces || []).map((e) => `[Botón: ${e.titulo}] ${e.url}`), ...(p.botones || []).map((b) => `[Botón: ${b}]`)];
+  return [p.texto, ...extra].join("\n");
 }
 
 /* ── Orquestación ──────────────────────────────────────────────────── */
@@ -445,17 +503,17 @@ export async function responderAutomatico(e: Entrada, opciones: OpcionesRespuest
 
     let conversationId = e.conversationId;
     // Con qué salió el mensaje: sirve para comparar cuántos responden con y sin botones.
-    let salioConBotones = false;
+    let forma: "botones" | "respuestas" | "texto" = "texto";
 
     if (e.via === "comentario" && e.commentId) {
       // 1. Mensaje privado. Meta devuelve el PSID/IGSID con que se abre el
       //    chat; en Facebook puede no ser el mismo id del comentario.
-      const envio = await enviarConBotones({ recipient: { comment_id: e.commentId } }, p.texto, p.botones);
+      const envio = await enviarPlantilla({ recipient: { comment_id: e.commentId } }, p);
       const privado = envio.res;
-      salioConBotones = envio.botones;
+      forma = envio.forma;
       recordar(privado.message_id);
       conversationId = await unirConChat(e.conversationId, privado.recipient_id);
-      await guardar(conversationId, p.texto, privado.message_id);
+      await guardar(conversationId, textoGuardado(p), privado.message_id);
 
       // 2. Respuesta pública bajo el comentario.
       await responderEnPublico(e.commentId, e.plataforma, conversationId, opciones.textoPublico || p.publica);
@@ -478,14 +536,21 @@ export async function responderAutomatico(e: Entrada, opciones: OpcionesRespuest
           console.error("[auto] No se pudo mandar la portada:", error);
         }
       }
-      const envio = await enviarConBotones({ recipient: { id: psid }, messaging_type: "RESPONSE" }, p.texto, p.botones);
+      const envio = await enviarPlantilla({ recipient: { id: psid }, messaging_type: "RESPONSE" }, p);
       const msg = envio.res;
-      salioConBotones = envio.botones;
+      forma = envio.forma;
       recordar(msg.message_id);
-      await guardar(conversationId, p.imagen ? `[Portada del brochure]\n\n${p.texto}` : p.texto, msg.message_id);
+      await guardar(conversationId, p.imagen ? `[Portada del brochure]\n\n${textoGuardado(p)}` : textoGuardado(p), msg.message_id);
     }
 
-    const conBotones = p.botones?.length ? (salioConBotones ? " (con botones)" : " (sin botones: Meta los rechazó)") : "";
+    const conBotones =
+      p.botones?.length || p.enlaces?.length
+        ? forma === "botones"
+          ? " (con botón)"
+          : forma === "respuestas"
+            ? " (con respuesta rápida)"
+            : " (sin botones: Meta los rechazó)"
+        : "";
     await anotar(conversationId, `Respuesta automática enviada: ${NOMBRE_CATEGORIA[categoria]}${conBotones}.`);
     oficinaDice("ali", `Respondí ${que} de ${red}`);
     return { categoria, enviado: true };

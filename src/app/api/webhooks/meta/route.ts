@@ -76,6 +76,19 @@ export async function POST(req: Request) {
             // Si el objeto es 'instagram' o el ID de entrada coincide con Instagram
             const platform = body.object === "instagram" ? "instagram" : "facebook";
             
+            // Botón de postback (plantilla de botones, 29-11-2026): llega sin
+            // "message"; se guarda como si la persona hubiera escrito el título
+            // del botón ("Sí, envíamela") y Ali lo responde como cualquier mensaje.
+            // Requiere el campo messaging_postbacks en la suscripción del webhook.
+            if (!webhookEvent.message && webhookEvent.postback?.title) {
+              const mid: string = webhookEvent.postback.mid || `postback-${psid}-${webhookEvent.timestamp}`;
+              if (!reclamar(mid) || (await yaGuardado(mid))) continue;
+              const texto: string = webhookEvent.postback.title;
+              const r = await handleIncomingMessage(psid, texto, platform, "DIRECT", mid, undefined, undefined, undefined, "meta", undefined, null);
+              pendientes.push({ conversationId: r.conversationId, plataforma: platform, via: "dm", texto, nombre: r.nombre, nueva: r.nueva, conTexto: true });
+              continue;
+            }
+
             const adjunto = describirAdjunto(webhookEvent.message?.attachments);
             if (webhookEvent.message && (webhookEvent.message.text || adjunto)) {
               const mid = webhookEvent.message.mid;
