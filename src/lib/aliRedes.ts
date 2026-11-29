@@ -35,7 +35,7 @@ export function tituloDeEnlace(url: string): string {
   if (/\/pagar\//.test(u)) return "Pagar reserva";
   if (/\/reservar/.test(u)) return "Reservar terreno";
   if (/libertad-y-alegria/.test(u)) return "Ver el proyecto";
-  if (/\/brochure|\/b\//.test(u)) return "Ver brochure";
+  if (/\/brochure|\/b\//.test(u)) return "Ver la guía";
   if (/\/documentos\//.test(u)) return "Abrir documento";
   return "Abrir enlace";
 }
@@ -519,6 +519,16 @@ async function responder(a: AvisoMeta) {
       await guardar(conversationId, r.burbujas[i], msg.message_id, fuente(i, r.burbujas.length));
     }
     await enviarDocumentos(conversationId, r.documentos, async (d) => {
+      // Las guías (PDF) van como botón para verlas en línea y descargarlas
+      // (Patricio, 30-11-2026: un archivo de 5 MB asusta y no se abre fácil).
+      if (d.tipo === "pdf") {
+        const { res: msg } = await enviarPlantilla(
+          { recipient: { id: conv.psid }, messaging_type: "RESPONSE" },
+          { texto: `📖 ${d.nombre.replace(/^Gu[ií]a /, "Guía de ")}`, enlaces: [{ titulo: /gu[ií]a/i.test(d.nombre) ? "Ver la guía" : "Ver el documento", url: d.url }] }
+        );
+        recordar(msg.message_id);
+        return msg.message_id as string;
+      }
       try {
         const msg = await graph("/me/messages", {
           recipient: { id: conv.psid },
@@ -528,11 +538,11 @@ async function responder(a: AvisoMeta) {
         recordar(msg.message_id);
         return msg.message_id as string;
       } catch (error) {
-        // Instagram no siempre acepta PDF como adjunto: va con un botón para abrirlo.
+        // Si Meta no acepta la imagen como adjunto, va con un botón para abrirla.
         console.error(`[ali-redes] ${d.nombre} no salió como adjunto en ${plataforma}, va como botón:`, error);
         const { res: msg } = await enviarPlantilla(
           { recipient: { id: conv.psid }, messaging_type: "RESPONSE" },
-          { texto: `📎 ${d.nombre}`, enlaces: [{ titulo: d.tipo === "pdf" ? "Abrir PDF" : "Ver imagen", url: d.url }] }
+          { texto: `📎 ${d.nombre}`, enlaces: [{ titulo: "Ver imagen", url: d.url }] }
         );
         recordar(msg.message_id);
         return msg.message_id as string;
