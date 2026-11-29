@@ -56,8 +56,8 @@ export function separarEnlaces(texto: string): { texto: string; enlaces: { titul
   const mapas = enlaces.filter((e) => e.titulo === "Ver en Google Maps");
   if (mapas.length > 1) {
     for (const e of mapas) {
-      if (/lomas/i.test(e.url)) e.titulo = "Mapa Lomas del Mar";
-      else if (/arena/i.test(e.url)) e.titulo = "Mapa Arena y Sol";
+      if (/lomas|-33.46/i.test(e.url)) e.titulo = "Mapa Lomas del Mar";
+      else if (/arena|-33.43/i.test(e.url)) e.titulo = "Mapa Arena y Sol";
     }
   }
   return { texto: limpio, enlaces };
