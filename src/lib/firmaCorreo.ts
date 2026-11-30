@@ -69,7 +69,7 @@ export interface Adjunto {
  * con la firma. Los documentos que eligió Ali van como botones con enlace,
  * no como archivos pegados (una guía de 5 MB pesa y muchas veces rebota).
  */
-export function correoHtml(cuerpo: string, documentos: Adjunto[] = []) {
+export function correoHtml(cuerpo: string, documentos: Adjunto[] = [], firmaHtml: string = FIRMA_HTML) {
   const parrafos = cuerpo
     .split(/\n\s*\n/)
     .map((p) => p.trim())
@@ -87,11 +87,11 @@ export function correoHtml(cuerpo: string, documentos: Adjunto[] = []) {
   return `<div style="font-family:${FUENTE};font-size:15px;line-height:22px;color:${TEXTO};max-width:600px;">
 ${parrafos}
 ${botones}
-${FIRMA_HTML}
+${firmaHtml}
 </div>`;
 }
 
-export function correoTexto(cuerpo: string, documentos: Adjunto[] = []) {
+export function correoTexto(cuerpo: string, documentos: Adjunto[] = [], firmaTexto: string = FIRMA_TEXTO) {
   const docs = documentos.map((d) => `${d.nombre}: ${d.url}`).join("\n");
-  return [cuerpo.trim(), docs, FIRMA_TEXTO].filter(Boolean).join("\n\n");
+  return [cuerpo.trim(), docs, firmaTexto].filter(Boolean).join("\n\n");
 }

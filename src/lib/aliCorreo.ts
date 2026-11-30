@@ -6,6 +6,7 @@ import { avisarAlGrupo, detectarContacto, pasarAlAsesor, procesarContacto } from
 import { memoriaDelLead } from "./memoriaLead";
 import { agenteParaLead } from "./agenteIA";
 import { createNotification } from "./notifications";
+import { aliPausada } from "./pausaAli";
 import { correoHtml, correoTexto, type Adjunto } from "./firmaCorreo";
 
 /**
@@ -131,7 +132,7 @@ async function tokenDeAcceso(): Promise<string | null> {
   return cache.token;
 }
 
-async function gmail<T = any>(ruta: string, init: { method?: string; body?: unknown } = {}): Promise<T> {
+export async function gmail<T = any>(ruta: string, init: { method?: string; body?: unknown } = {}): Promise<T> {
   const token = await tokenDeAcceso();
   if (!token) throw new Error("Gmail no está conectado.");
   const res = await fetch(`${API}/${ruta}`, {
@@ -154,8 +155,11 @@ const ETIQUETAS = {
   revisar: "Ali/Revisar",
   baja: "Ali/Baja",
   ignorado: "Ali/Ignorado",
+  pausada: "Ali/Pausada",
+  equipo: "Ali/Equipo",
 } as const;
-type Etiqueta = keyof typeof ETIQUETAS;
+export type Etiqueta = keyof typeof ETIQUETAS;
+export { ETIQUETAS };
 let idsEtiquetas: Record<string, string> | null = null;
 
 async function idDeEtiqueta(clave: Etiqueta): Promise<string> {
@@ -174,7 +178,7 @@ async function idDeEtiqueta(clave: Etiqueta): Promise<string> {
   return idsEtiquetas[nombre];
 }
 
-async function etiquetar(messageId: string, ...claves: Etiqueta[]) {
+export async function etiquetar(messageId: string, ...claves: Etiqueta[]) {
   const unicas = Array.from(new Set<Etiqueta>(claves.concat("visto")));
   const addLabelIds = await Promise.all(unicas.map(idDeEtiqueta));
   await gmail(`messages/${messageId}/modify`, { method: "POST", body: { addLabelIds } });
@@ -213,7 +217,7 @@ export interface Correo {
   headers: Record<string, string>;
 }
 
-const decodificar = (data = "") => Buffer.from(data.replace(/-/g, "+").replace(/_/g, "/"), "base64").toString("utf8");
+export const decodificar = (data = "") => Buffer.from(data.replace(/-/g, "+").replace(/_/g, "/"), "base64").toString("utf8");
 
 export function htmlATexto(html: string) {
   return html
@@ -278,7 +282,7 @@ export function separarCita(texto: string): { propio: string; citado: string } {
   return { propio, citado };
 }
 
-function leerRemitente(valor: string): { nombre: string | null; email: string } {
+export function leerRemitente(valor: string): { nombre: string | null; email: string } {
   const m = valor.match(/^\s*"?([^"<]*?)"?\s*<([^>]+)>\s*$/);
   const email = (m ? m[2] : valor).trim().toLowerCase();
   const nombre = (m ? m[1] : "").trim() || null;
@@ -341,9 +345,9 @@ export function pideBaja(texto: string) {
 
 /* ── Mandar el correo (o dejarlo de borrador) ─────────────────────────── */
 
-const palabra = (s: string) => (/^[\x20-\x7e]*$/.test(s) ? s : `=?UTF-8?B?${Buffer.from(s, "utf8").toString("base64")}?=`);
-const base64Url = (s: string) => Buffer.from(s, "utf8").toString("base64").replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
-const lineas76 = (b64: string) => b64.match(/.{1,76}/g)?.join("\r\n") ?? "";
+export const palabra = (s: string) => (/^[\x20-\x7e]*$/.test(s) ? s : `=?UTF-8?B?${Buffer.from(s, "utf8").toString("base64")}?=`);
+export const base64Url = (s: string) => Buffer.from(s, "utf8").toString("base64").replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+export const lineas76 = (b64: string) => b64.match(/.{1,76}/g)?.join("\r\n") ?? "";
 
 export function armarMime(p: { para: string; asunto: string; inReplyTo: string | null; references: string | null; html: string; texto: string }) {
   const limite = `alimin_${Date.now().toString(36)}`;
@@ -566,6 +570,13 @@ export async function atenderCorreo(id: string, modo = modoAliCorreo()): Promise
     await anotar(conv.id, `⚠️ Ali ya respondió ${respuestasHoy} correos a esta persona en 24 h: este queda para una persona.`);
     await etiquetar(c.id, "revisar");
     return "tope diario";
+  }
+
+  // Alguien respondió desde el CRM web y dejó a Ali en pausa con este contacto
+  // (Nicolás, 29-11-2026): Ali no contesta hasta que la reactiven.
+  if (await aliPausada(conv.id)) {
+    await etiquetar(c.id, "pausada");
+    return "Ali en pausa con este contacto";
   }
 
   if (pideBaja(c.texto)) {
