@@ -166,6 +166,20 @@ export async function register() {
     }, 10 * 60 * 1000);
     timerAliRedes.unref?.();
 
+    // Ali en el correo bienesraices@ (lib/aliCorreo.ts): cada 3 minutos lee
+    // la bandeja y responde (o deja borrador, según ALI_CORREO_MODO). Sin la
+    // cuenta conectada (/api/correo/conectar) la pasada no hace nada.
+    const { revisarCorreos } = await import("./lib/aliCorreo");
+    const timerCorreo = setInterval(async () => {
+      try {
+        const n = await revisarCorreos();
+        if (n) console.log(`[ali-correo] ${n} correos atendidos.`);
+      } catch (error) {
+        console.error("[ali-correo] Falló la revisión del correo:", error);
+      }
+    }, 3 * 60 * 1000);
+    timerCorreo.unref?.();
+
     // ¿Llegó a la visita? (lib/visitaRealizada.ts): push al asesor 2 h
     // después de la hora de la visita para que lo marque. Una vez por visita.
     const { preguntarVisitasPasadas } = await import("./lib/visitaRealizada");

@@ -1,0 +1,709 @@
+import prisma from "./prisma";
+import { ALI_SENDER } from "./ali";
+import { anotar } from "./respuestaAutomatica";
+import { enviarAlGrupo } from "./avisosWhatsappLeads";
+import { avisarAlGrupo, detectarContacto, pasarAlAsesor, procesarContacto } from "./aliRedes";
+import { memoriaDelLead } from "./memoriaLead";
+import { agenteParaLead } from "./agenteIA";
+import { createNotification } from "./notifications";
+import { correoHtml, correoTexto, type Adjunto } from "./firmaCorreo";
+
+/**
+ * Ali responde los correos que llegan a bienesraices@aliminspa.cl (Nicolás,
+ * 29-11-2026). Análisis previo: aliminspa-main/analisis-correos-bienesraices-2026-11-29.md.
+ *
+ * Cada pocos minutos lee la bandeja con la API de Gmail (cuenta conectada
+ * una vez desde /api/correo/conectar), y por cada correo nuevo:
+ *   1. Ruido (avisos, boletines, respuestas automáticas, invitaciones de
+ *      Calendar, rebotes): se etiqueta "Ali/Ignorado" y no se toca.
+ *   2. "No me manden más correos": se da de baja y no se responde.
+ *   3. Lo demás va a Ali (el mismo motor del sitio, canal "correo"):
+ *      - postventa o reclamo: respuesta cordial fija ("lo derivé a
+ *        postventa") y aviso al grupo de WhatsApp "MKT | Alimin";
+ *      - fuera de tema (proveedores, corredores, CV): sin respuesta,
+ *        etiqueta "Ali/Revisar";
+ *      - un cliente: Ali responde en el mismo hilo, con la firma de Ali, y
+ *        el lead queda en el CRM (si deja su teléfono, pasa a un asesor).
+ *
+ * ALI_CORREO_MODO: "borrador" (por defecto: Ali deja la respuesta como
+ * borrador en el hilo y una persona la envía), "envio" (responde sola) o
+ * "apagada". La conversación queda en el CRM con platform "correo".
+ */
+
+export const CORREO_PLATFORM = "correo";
+export const BUZON = "bienesraices@aliminspa.cl";
+const TOKEN_PLATFORM = "gmail_bienesraices";
+const NOMBRE_REMITENTE = "Ali · Equipo Alimin";
+/** Grupo "MKT | Alimin" (el mismo de presupuestoMeta.ts). */
+const GRUPO_MKT = "120363386493353789@g.us";
+const API = "https://gmail.googleapis.com/gmail/v1/users/me";
+const SCOPE = "https://www.googleapis.com/auth/gmail.modify";
+/** Si una persona del equipo respondió el hilo hace menos de esto, Ali no se mete. */
+const PERSONA_ATENDIENDO_MS = 24 * 60 * 60 * 1000;
+const POR_PASADA = 15;
+const MAX_INTENTOS = 3;
+
+export type ModoAliCorreo = "apagada" | "borrador" | "envio";
+
+export function modoAliCorreo(): ModoAliCorreo {
+  const v = (process.env.ALI_CORREO_MODO || "borrador").trim().toLowerCase();
+  return v === "envio" || v === "apagada" ? v : "borrador";
+}
+
+/* ── Conexión con Gmail (OAuth, una sola vez) ──────────────────────────── */
+
+function clienteOAuth() {
+  const id = process.env.GMAIL_CLIENT_ID || process.env.GOOGLE_CLIENT_ID;
+  const secreto = process.env.GMAIL_CLIENT_SECRET || process.env.GOOGLE_CLIENT_SECRET;
+  const base = (process.env.NEXTAUTH_URL || "").replace(/\/+$/, "");
+  if (!id || !secreto || !base) return null;
+  return { id, secreto, redirect: `${base}/api/correo/conectar/callback` };
+}
+
+/** Pantalla de Google donde se autoriza la cuenta bienesraices@. */
+export function urlDeConexion(state: string): string | null {
+  const c = clienteOAuth();
+  if (!c) return null;
+  const q = new URLSearchParams({
+    client_id: c.id,
+    redirect_uri: c.redirect,
+    response_type: "code",
+    scope: SCOPE,
+    access_type: "offline",
+    prompt: "consent",
+    login_hint: BUZON,
+    state,
+  });
+  return `https://accounts.google.com/o/oauth2/v2/auth?${q}`;
+}
+
+/** Cambia el código de Google por el token y lo guarda. Solo acepta la cuenta bienesraices@. */
+export async function guardarConexion(code: string): Promise<{ ok: true } | { ok: false; error: string }> {
+  const c = clienteOAuth();
+  if (!c) return { ok: false, error: "Faltan GMAIL_CLIENT_ID / GMAIL_CLIENT_SECRET o NEXTAUTH_URL." };
+  const res = await fetch("https://oauth2.googleapis.com/token", {
+    method: "POST",
+    headers: { "content-type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({ code, client_id: c.id, client_secret: c.secreto, redirect_uri: c.redirect, grant_type: "authorization_code" }),
+  });
+  const d = (await res.json().catch(() => ({}))) as { access_token?: string; refresh_token?: string; error_description?: string };
+  if (!res.ok || !d.access_token) return { ok: false, error: d.error_description || `Google respondió ${res.status}` };
+  if (!d.refresh_token) return { ok: false, error: "Google no entregó el permiso permanente. Vuelve a conectar." };
+  const perfil = (await fetch(`${API}/profile`, { headers: { authorization: `Bearer ${d.access_token}` } }).then((r) => r.json())) as {
+    emailAddress?: string;
+  };
+  if ((perfil.emailAddress || "").toLowerCase() !== BUZON) {
+    return { ok: false, error: `Se conectó ${perfil.emailAddress || "otra cuenta"}; tiene que ser ${BUZON}.` };
+  }
+  const datos = { accessToken: JSON.stringify({ conectadoEl: new Date().toISOString() }), refreshToken: d.refresh_token };
+  await prisma.integrationToken.upsert({ where: { platform: TOKEN_PLATFORM }, create: { platform: TOKEN_PLATFORM, ...datos }, update: datos });
+  cache = null;
+  return { ok: true };
+}
+
+export async function estadoConexion() {
+  const fila = await prisma.integrationToken.findUnique({ where: { platform: TOKEN_PLATFORM } });
+  if (!fila?.refreshToken) return { conectado: false as const, modo: modoAliCorreo() };
+  let conectadoEl: string | null = null;
+  try {
+    conectadoEl = JSON.parse(fila.accessToken).conectadoEl ?? null;
+  } catch {}
+  return { conectado: true as const, conectadoEl, modo: modoAliCorreo() };
+}
+
+let cache: { token: string; vence: number } | null = null;
+
+async function tokenDeAcceso(): Promise<string | null> {
+  if (cache && cache.vence > Date.now() + 60_000) return cache.token;
+  const c = clienteOAuth();
+  const fila = await prisma.integrationToken.findUnique({ where: { platform: TOKEN_PLATFORM } });
+  if (!c || !fila?.refreshToken) return null;
+  const res = await fetch("https://oauth2.googleapis.com/token", {
+    method: "POST",
+    headers: { "content-type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({ client_id: c.id, client_secret: c.secreto, refresh_token: fila.refreshToken, grant_type: "refresh_token" }),
+  });
+  const d = (await res.json().catch(() => ({}))) as { access_token?: string; expires_in?: number; error?: string };
+  if (!res.ok || !d.access_token) throw new Error(`No se pudo renovar el acceso a Gmail: ${d.error || res.status}`);
+  cache = { token: d.access_token, vence: Date.now() + (d.expires_in ?? 3000) * 1000 };
+  return cache.token;
+}
+
+async function gmail<T = any>(ruta: string, init: { method?: string; body?: unknown } = {}): Promise<T> {
+  const token = await tokenDeAcceso();
+  if (!token) throw new Error("Gmail no está conectado.");
+  const res = await fetch(`${API}/${ruta}`, {
+    method: init.method || "GET",
+    headers: { authorization: `Bearer ${token}`, ...(init.body ? { "content-type": "application/json" } : {}) },
+    body: init.body ? JSON.stringify(init.body) : undefined,
+    signal: AbortSignal.timeout(20_000),
+  });
+  if (!res.ok) throw new Error(`Gmail ${init.method || "GET"} ${ruta.split("?")[0]} respondió ${res.status}: ${(await res.text()).slice(0, 300)}`);
+  return (res.status === 204 ? null : await res.json()) as T;
+}
+
+/* ── Etiquetas ─────────────────────────────────────────────────────────── */
+
+const ETIQUETAS = {
+  visto: "Ali/Visto",
+  respondido: "Ali/Respondido",
+  borrador: "Ali/Borrador",
+  postventa: "Ali/Postventa",
+  revisar: "Ali/Revisar",
+  baja: "Ali/Baja",
+  ignorado: "Ali/Ignorado",
+} as const;
+type Etiqueta = keyof typeof ETIQUETAS;
+let idsEtiquetas: Record<string, string> | null = null;
+
+async function idDeEtiqueta(clave: Etiqueta): Promise<string> {
+  if (!idsEtiquetas) {
+    const r = await gmail<{ labels: { id: string; name: string }[] }>("labels");
+    idsEtiquetas = Object.fromEntries((r.labels || []).map((l) => [l.name, l.id]));
+  }
+  const nombre = ETIQUETAS[clave];
+  if (!idsEtiquetas[nombre]) {
+    const nueva = await gmail<{ id: string }>("labels", {
+      method: "POST",
+      body: { name: nombre, labelListVisibility: "labelShow", messageListVisibility: "show" },
+    });
+    idsEtiquetas[nombre] = nueva.id;
+  }
+  return idsEtiquetas[nombre];
+}
+
+async function etiquetar(messageId: string, ...claves: Etiqueta[]) {
+  const unicas = Array.from(new Set<Etiqueta>(claves.concat("visto")));
+  const addLabelIds = await Promise.all(unicas.map(idDeEtiqueta));
+  await gmail(`messages/${messageId}/modify`, { method: "POST", body: { addLabelIds } });
+}
+
+/* ── Leer un correo ────────────────────────────────────────────────────── */
+
+interface Parte {
+  mimeType?: string;
+  body?: { data?: string };
+  parts?: Parte[];
+  headers?: { name: string; value: string }[];
+}
+interface MensajeGmail {
+  id: string;
+  threadId: string;
+  labelIds?: string[];
+  internalDate: string;
+  payload: Parte;
+}
+
+export interface Correo {
+  id: string;
+  threadId: string;
+  nombre: string | null;
+  email: string;
+  asunto: string;
+  messageId: string | null;
+  references: string | null;
+  fecha: Date;
+  /** Lo que escribió la persona, sin el correo citado. */
+  texto: string;
+  /** Comienzo del correo que cita (muchas veces, un masivo nuestro). */
+  citado: string;
+  etiquetas: string[];
+  headers: Record<string, string>;
+}
+
+const decodificar = (data = "") => Buffer.from(data.replace(/-/g, "+").replace(/_/g, "/"), "base64").toString("utf8");
+
+export function htmlATexto(html: string) {
+  return html
+    .replace(/<(style|script|head)[\s\S]*?<\/\1>/gi, "")
+    .replace(/<blockquote[\s\S]*$/i, "\n[CITA]\n")
+    .replace(/<br\s*\/?>/gi, "\n")
+    .replace(/<\/(p|div|tr|li|h\d)>/gi, "\n")
+    .replace(/<[^>]+>/g, "")
+    .replace(/&nbsp;/g, " ")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'")
+    .replace(/&amp;/g, "&")
+    .replace(/[͏​-‍­]/g, "")
+    .replace(/[ \t]+/g, " ")
+    .replace(/\n\s*\n+/g, "\n\n")
+    .trim();
+}
+
+function cuerpo(p: Parte): string {
+  const buscar = (x: Parte, tipo: string): string | null => {
+    if (x.mimeType === tipo && x.body?.data) return decodificar(x.body.data);
+    for (const h of x.parts || []) {
+      const r = buscar(h, tipo);
+      if (r) return r;
+    }
+    return null;
+  };
+  const plano = buscar(p, "text/plain");
+  if (plano) return plano.replace(/\r/g, "");
+  const html = buscar(p, "text/html");
+  return html ? htmlATexto(html) : "";
+}
+
+/** Corta donde empieza el correo citado ("El lun, 3 nov … escribió:", "> …", "De: …"). */
+export function separarCita(texto: string): { propio: string; citado: string } {
+  const lineas = texto.split("\n");
+  const i = lineas.findIndex((l, k) => {
+    const t = l.trim();
+    const anterior = (lineas[k - 1] || "").trim();
+    return (
+      /^\[CITA\]$/.test(t) ||
+      /^>/.test(t) ||
+      /^(El|On) .{4,160}(escribió|escribi[oó]|wrote)\s*:?\s*$/i.test(t) ||
+      // "El lun, 9 nov 2026 11:02, Alimin\nBienes Raíces <…> escribió:"
+      (/^(El|On) .{4,120}$/.test(anterior) && /(escribió|escribi[oó]|wrote)\s*:\s*$/i.test(t)) ||
+      /^-{2,}\s*(Original Message|Mensaje original|Forwarded)/i.test(t) ||
+      /^(De|From)\s*:\s*.+(@|<)/i.test(t) ||
+      /^(Enviado desde mi|Sent from my|Obtener Outlook|Get Outlook|Yahoo Mail:)/i.test(t)
+    );
+  });
+  // "El … escribió:" a veces viene partido en dos líneas.
+  let corte = i;
+  if (corte > 0 && /^(El|On) /.test(lineas[corte - 1].trim()) && !/^(El|On) /.test(lineas[corte].trim()) && /escribi|wrote/i.test(lineas[corte])) corte--;
+  const propio = (corte >= 0 ? lineas.slice(0, corte) : lineas).join("\n").replace(/\n{3,}/g, "\n\n").trim();
+  const citado = (corte >= 0 ? lineas.slice(corte) : [])
+    .join(" ")
+    .replace(/^>+\s?/gm, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  return { propio, citado };
+}
+
+function leerRemitente(valor: string): { nombre: string | null; email: string } {
+  const m = valor.match(/^\s*"?([^"<]*?)"?\s*<([^>]+)>\s*$/);
+  const email = (m ? m[2] : valor).trim().toLowerCase();
+  const nombre = (m ? m[1] : "").trim() || null;
+  return { nombre: nombre && !nombre.includes("@") ? nombre.slice(0, 80) : null, email };
+}
+
+async function leerCorreo(id: string): Promise<Correo> {
+  const m = await gmail<MensajeGmail>(`messages/${id}?format=full`);
+  const headers: Record<string, string> = {};
+  for (const h of m.payload.headers || []) headers[h.name.toLowerCase()] = h.value;
+  const { nombre, email } = leerRemitente(headers.from || "");
+  const { propio, citado } = separarCita(cuerpo(m.payload));
+  return {
+    id: m.id,
+    threadId: m.threadId,
+    nombre,
+    email,
+    asunto: (headers.subject || "").trim(),
+    messageId: headers["message-id"] || null,
+    references: headers.references || null,
+    fecha: new Date(Number(m.internalDate)),
+    texto: propio.slice(0, 4000),
+    citado: citado.slice(0, 400),
+    etiquetas: m.labelIds || [],
+    headers,
+  };
+}
+
+/* ── Clasificación sin IA ──────────────────────────────────────────────── */
+
+/** Por qué un correo no es de una persona (o no hay que tocarlo). null si hay que atenderlo. */
+export function motivoDeRuido(c: Pick<Correo, "email" | "asunto" | "texto" | "etiquetas" | "headers">): string | null {
+  const h = c.headers;
+  if (c.email.endsWith("@aliminspa.cl")) return "es nuestro";
+  if (/(^|[._-])(no-?reply|noreply|do-?not-?reply|mailer-daemon|postmaster|bounce[s]?|notifications?|notificaciones|complaints|alerts?)([._+-]|@)/i.test(c.email)) {
+    return "remitente automático";
+  }
+  if (h["auto-submitted"] && !/^no$/i.test(h["auto-submitted"].trim())) return "respuesta automática";
+  if (h["x-autoreply"] || h["x-autorespond"] || /^(bulk|list|junk)$/i.test((h.precedence || "").trim())) return "envío masivo o automático";
+  if (h["list-unsubscribe"] || h["list-id"]) return "boletín";
+  if (c.etiquetas.some((e) => ["SPAM", "TRASH", "CATEGORY_PROMOTIONS", "CATEGORY_SOCIAL", "CATEGORY_UPDATES", "CATEGORY_FORUMS"].includes(e))) {
+    return "promoción, red social o aviso";
+  }
+  if (/^(aceptada|rechazada|aceptado|rechazado|invitaci[oó]n|invitation|accepted|declined|updated invitation|tentative)\b/i.test(c.asunto)) return "Calendar";
+  if (/^(respuesta autom[aá]tica|automatic reply|auto(matic)?[ -]?reply|fuera de la oficina|out of office|delivery status notification|undeliverable|no se ha podido entregar)/i.test(c.asunto)) {
+    return "respuesta automática";
+  }
+  if (!c.texto.trim()) return "sin texto propio";
+  return null;
+}
+
+const BAJA =
+  /(no|ya no) (me )?(env[ií]en|env[ií]e|manden|mande|sigan (enviando|mandando))|no quiero (recibir )?m[aá]s|no (quiero|deseo) (seguir )?recibi|d[ae]r?(me)? de baja|desuscrib|unsubscribe|s[aá]quen(me)? de|eliminen mi (correo|mail)|dejen de (enviar|mandar|escribir)|ese sue[nñ]o ya fue/i;
+
+/** Pide que no le escriban más (y no trae una pregunta ni un teléfono). */
+export function pideBaja(texto: string) {
+  const t = texto.trim();
+  return t.length < 500 && BAJA.test(t) && !t.includes("?") && !detectarContacto([t]).telefono;
+}
+
+/* ── Mandar el correo (o dejarlo de borrador) ─────────────────────────── */
+
+const palabra = (s: string) => (/^[\x20-\x7e]*$/.test(s) ? s : `=?UTF-8?B?${Buffer.from(s, "utf8").toString("base64")}?=`);
+const base64Url = (s: string) => Buffer.from(s, "utf8").toString("base64").replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+const lineas76 = (b64: string) => b64.match(/.{1,76}/g)?.join("\r\n") ?? "";
+
+export function armarMime(p: { para: string; asunto: string; inReplyTo: string | null; references: string | null; html: string; texto: string }) {
+  const limite = `alimin_${Date.now().toString(36)}`;
+  const asunto = /^re:/i.test(p.asunto) ? p.asunto : `Re: ${p.asunto || "Su consulta"}`;
+  const referencias = [p.references, p.inReplyTo].filter(Boolean).join(" ").trim();
+  return [
+    `From: ${palabra(NOMBRE_REMITENTE)} <${BUZON}>`,
+    `To: ${p.para}`,
+    `Subject: ${palabra(asunto)}`,
+    ...(p.inReplyTo ? [`In-Reply-To: ${p.inReplyTo}`] : []),
+    ...(referencias ? [`References: ${referencias}`] : []),
+    "MIME-Version: 1.0",
+    `Content-Type: multipart/alternative; boundary="${limite}"`,
+    "",
+    `--${limite}`,
+    "Content-Type: text/plain; charset=UTF-8",
+    "Content-Transfer-Encoding: base64",
+    "",
+    lineas76(Buffer.from(p.texto, "utf8").toString("base64")),
+    `--${limite}`,
+    "Content-Type: text/html; charset=UTF-8",
+    "Content-Transfer-Encoding: base64",
+    "",
+    lineas76(Buffer.from(p.html, "utf8").toString("base64")),
+    `--${limite}--`,
+    "",
+  ].join("\r\n");
+}
+
+/** Responde en el mismo hilo (o deja el borrador). Devuelve el id de Gmail. */
+async function responderHilo(c: Correo, texto: string, documentos: Adjunto[], modo: ModoAliCorreo): Promise<string> {
+  const para = c.nombre ? `${palabra(c.nombre.replace(/[<>"]/g, ""))} <${c.email}>` : c.email;
+  const raw = base64Url(
+    armarMime({ para, asunto: c.asunto, inReplyTo: c.messageId, references: c.references, html: correoHtml(texto, documentos), texto: correoTexto(texto, documentos) })
+  );
+  if (modo === "envio") {
+    const r = await gmail<{ id: string }>("messages/send", { method: "POST", body: { raw, threadId: c.threadId } });
+    return r.id;
+  }
+  const r = await gmail<{ id: string }>("drafts", { method: "POST", body: { message: { raw, threadId: c.threadId } } });
+  return r.id;
+}
+
+/* ── Postventa ─────────────────────────────────────────────────────────── */
+
+function saludo(nombre: string | null) {
+  const hora = Number(new Date().toLocaleString("en-US", { timeZone: "America/Santiago", hour: "numeric", hour12: false })) % 24;
+  const s = hora < 12 ? "Buen día" : hora < 20 ? "Buenas tardes" : "Buenas noches";
+  const pila = (nombre || "").split(/\s+/)[0];
+  return pila ? `${s}, ${pila.charAt(0).toUpperCase()}${pila.slice(1).toLowerCase()}:` : `${s}:`;
+}
+
+/** Respuesta fija y cordial: no promete plazos ni soluciones (eso lo ve postventa). */
+export function respuestaPostventa(nombre: string | null) {
+  return [
+    saludo(nombre),
+    "Le escribe Ali, del equipo de Alimin. Muchas gracias por escribirnos y por contarnos su caso.",
+    "Ya derivé su mensaje a nuestra área de postventa, que lo revisará y se pondrá en contacto con usted.",
+    "Quedo atento a cualquier consulta.",
+  ].join("\n\n");
+}
+
+/** Aviso al grupo "MKT | Alimin". Sin correo ni teléfono del cliente: el detalle está en Gmail. */
+async function avisarPostventa(c: Correo, resumen: string | null, modo: ModoAliCorreo) {
+  const url = process.env.EVOLUTION_API_URL?.replace(/\/+$/, "");
+  const apiKey = process.env.EVOLUTION_API_KEY;
+  if (!url || !apiKey) return;
+  const texto = [
+    "📨 *Correo para postventa · bienesraices@*",
+    "",
+    `*Cliente:* ${c.nombre || "(sin nombre)"}`,
+    `*Asunto:* ${c.asunto || "(sin asunto)"}`,
+    `*Qué pide:* ${(resumen || c.texto).replace(/\s+/g, " ").slice(0, 350)}`,
+    "",
+    modo === "envio"
+      ? "🤖 Ali ya le respondió que su caso pasa a postventa."
+      : "🤖 Ali dejó en Gmail un borrador que dice que su caso pasa a postventa (falta enviarlo).",
+    `📂 Está en Gmail de ${BUZON} con la etiqueta *Ali/Postventa*.`,
+  ].join("\n");
+  await enviarAlGrupo(texto, {
+    url,
+    apiKey,
+    instancia: process.env.EVOLUTION_INSTANCE || "nico",
+    grupo: process.env.ALI_CORREO_GRUPO || GRUPO_MKT,
+    desde: new Date(),
+  }).catch((e) => console.error("[ali-correo] No salió el aviso de postventa al grupo MKT:", e));
+}
+
+/* ── Ali (sitio) ───────────────────────────────────────────────────────── */
+
+interface RespuestaAli {
+  burbujas: string[];
+  contacto: { nombre: string | null; telefono: string | null; email: string | null; interes: string | null } | null;
+  derivacion: { motivo: string; resumen: string } | null;
+  visita: { proyecto: string; fecha: string; hora: string; resumen?: string | null } | null;
+  documentos: { nombre: string; url: string; tipo?: string }[];
+  intencion: { tipo: string; resumen?: string } | null;
+}
+
+async function pedirAli(cuerpo: unknown): Promise<RespuestaAli> {
+  const base = (process.env.ALI_SITIO_URL || "https://aliminspa.cl").replace(/\/+$/, "");
+  const res = await fetch(`${base}/api/ali/redes`, {
+    method: "POST",
+    headers: { "content-type": "application/json", "x-ia-secret": process.env.IA_SECRET as string },
+    body: JSON.stringify(cuerpo),
+    signal: AbortSignal.timeout(55_000),
+  });
+  if (!res.ok) throw new Error(`El sitio respondió ${res.status}: ${(await res.text().catch(() => "")).slice(0, 200)}`);
+  const d = (await res.json()) as Partial<RespuestaAli>;
+  const enSitio = (u: string) => (/^https?:\/\//.test(u) ? u : `${base}${u.startsWith("/") ? "" : "/"}${u}`);
+  return {
+    burbujas: Array.isArray(d.burbujas) ? d.burbujas.filter((b) => typeof b === "string" && b.trim()) : [],
+    contacto: d.contacto ?? null,
+    derivacion: d.derivacion ?? null,
+    visita: d.visita ?? null,
+    documentos: Array.isArray(d.documentos)
+      ? d.documentos.filter((x) => x && typeof x.url === "string" && typeof x.nombre === "string").map((x) => ({ ...x, url: enSitio(x.url) }))
+      : [],
+    intencion: d.intencion && typeof d.intencion.tipo === "string" ? d.intencion : null,
+  };
+}
+
+/* ── CRM ───────────────────────────────────────────────────────────────── */
+
+async function conversacionDe(c: Correo) {
+  const psid = `correo:${c.email}`;
+  const conv = await prisma.conversation.upsert({
+    where: { psid },
+    create: { psid, platform: CORREO_PLATFORM, metaName: c.nombre },
+    update: c.nombre ? { metaName: c.nombre } : {},
+  });
+  if (!conv.leadId) {
+    const lead = await prisma.lead.findUnique({ where: { email: c.email }, select: { id: true } });
+    if (lead) return prisma.conversation.update({ where: { id: conv.id }, data: { leadId: lead.id } });
+  }
+  return conv;
+}
+
+async function guardarDelCliente(conversationId: string, c: Correo) {
+  await prisma.message.create({
+    data: { conversationId, text: c.texto.slice(0, 4000), senderType: "meta", sourceType: "DIRECT", sourceId: c.id, postContent: c.asunto || null },
+  });
+  await prisma.conversation.update({ where: { id: conversationId }, data: { updatedAt: new Date() } });
+}
+
+async function guardarDeAli(conversationId: string, texto: string, gmailId: string, modo: ModoAliCorreo) {
+  if (modo === "envio") {
+    await prisma.message.create({ data: { conversationId, text: texto, senderType: ALI_SENDER, sourceType: "DIRECT", sourceId: gmailId } });
+  } else {
+    await anotar(conversationId, `📝 Ali dejó este borrador en Gmail (falta enviarlo):\n${texto}`.slice(0, 4000));
+  }
+}
+
+async function darDeBaja(email: string) {
+  try {
+    await prisma.$executeRaw`UPDATE "Lead" SET "emailEnabled" = false WHERE lower(email) = ${email}`;
+  } catch (error) {
+    console.error(`[ali-correo] No se pudo dar de baja ${email} (¿existe la columna emailEnabled?):`, error);
+  }
+}
+
+/** ¿Alguien del equipo (no Ali) respondió este hilo después del correo, o poco antes? */
+async function estadoDelHilo(c: Correo): Promise<"respondido" | "persona" | "libre"> {
+  const hilo = await gmail<{ messages: MensajeGmail[] }>(`threads/${c.threadId}?format=metadata&metadataHeaders=From`);
+  const nuestros = (hilo.messages || []).filter((m) => {
+    const de = (m.payload.headers || []).find((h) => h.name.toLowerCase() === "from")?.value || "";
+    return de.toLowerCase().includes(BUZON) && !(m.labelIds || []).includes("DRAFT");
+  });
+  const fecha = (m: MensajeGmail) => Number(m.internalDate);
+  if (nuestros.some((m) => fecha(m) > c.fecha.getTime())) return "respondido";
+  const ultimo = nuestros.sort((a, b) => fecha(b) - fecha(a))[0];
+  // Una persona respondió hace poco (contando desde ahora): Ali no se mete. Si
+  // ya pasó más de un día y el cliente quedó sin respuesta, lo toma Ali.
+  if (!ultimo || Date.now() - fecha(ultimo) > PERSONA_ATENDIENDO_MS) return "libre";
+  // Lo último nuestro lo mandó Ali (está guardado en el CRM): sigue Ali.
+  const deAli = await prisma.message.findFirst({ where: { sourceId: ultimo.id, senderType: ALI_SENDER }, select: { id: true } });
+  return deAli ? "libre" : "persona";
+}
+
+/* ── Atender un correo ─────────────────────────────────────────────────── */
+
+const TIPOS_POSTVENTA = ["postventa", "reclamo"];
+
+export async function atenderCorreo(id: string, modo = modoAliCorreo()): Promise<string> {
+  const c = await leerCorreo(id);
+
+  const ruido = motivoDeRuido(c);
+  if (ruido) {
+    await etiquetar(c.id, "ignorado");
+    return `ignorado (${ruido})`;
+  }
+  // Ya guardado en una pasada anterior: si Ali alcanzó a hacer algo después, listo;
+  // si esa pasada falló a medio camino, se sigue sin guardarlo de nuevo.
+  const previo = await prisma.message.findFirst({ where: { sourceId: c.id, senderType: "meta" }, select: { conversationId: true, createdAt: true } });
+  if (previo) {
+    const hecho = await prisma.message.findFirst({
+      where: { conversationId: previo.conversationId, senderType: ALI_SENDER, createdAt: { gt: previo.createdAt } },
+      select: { id: true },
+    });
+    if (hecho) {
+      await etiquetar(c.id);
+      return "ya estaba atendido en el CRM";
+    }
+  }
+  const hilo = await estadoDelHilo(c);
+  if (hilo !== "libre") {
+    await etiquetar(c.id);
+    return hilo === "respondido" ? "ya respondido por el equipo" : "lo atiende una persona";
+  }
+
+  const conv = await conversacionDe(c);
+  if (!previo) await guardarDelCliente(conv.id, c);
+
+  if (pideBaja(c.texto)) {
+    await darDeBaja(c.email);
+    await anotar(conv.id, "🚫 Pidió por correo no recibir más correos: quedó dado de baja de los masivos.");
+    await etiquetar(c.id, "baja");
+    return "baja";
+  }
+
+  // Lo que conversamos antes por correo, para que Ali no repita.
+  const anteriores = await prisma.message.findMany({
+    where: { conversationId: conv.id, sourceType: { not: "EVENTO" } },
+    orderBy: { createdAt: "desc" },
+    take: 12,
+    select: { text: true, senderType: true, sourceType: true, createdAt: true },
+  });
+  const quien: Record<string, "cliente" | "ali" | "asesor"> = { meta: "cliente", [ALI_SENDER]: "ali", advisor: "asesor" };
+  const mensajes: { de: "cliente" | "ali" | "asesor"; texto: string }[] = anteriores
+    .reverse()
+    .filter((m) => quien[m.senderType])
+    .map((m) => ({ de: quien[m.senderType], texto: m.text }));
+  const lead = conv.leadId ? await prisma.lead.findUnique({ where: { id: conv.leadId } }) : null;
+  const nombreLead = [lead?.firstName, lead?.lastName].filter(Boolean).join(" ") || null;
+  const memoriaCrm = await memoriaDelLead(conv.id, []).catch(() => null);
+  const diasSinRespuesta = Math.floor((Date.now() - c.fecha.getTime()) / 86_400_000);
+  const demora =
+    diasSinRespuesta >= 1
+      ? `Nota: este correo llegó hace ${diasSinRespuesta === 1 ? "1 día" : `${diasSinRespuesta} días`} y nadie le respondió. Empieza (después del saludo) pidiendo disculpas por la demora en una frase.`
+      : null;
+
+  const r = await pedirAli({
+    canal: "correo",
+    conversacionId: conv.id,
+    via: "dm",
+    publicacion: [c.asunto && `Asunto: ${c.asunto}`, c.citado && `Cita: ${c.citado}`].filter(Boolean).join(" · ") || null,
+    cliente: { nombre: nombreLead || c.nombre, telefono: lead?.phone || null, email: c.email },
+    mensajes,
+    memoria: [demora, memoriaCrm].filter(Boolean).join("\n\n") || null,
+    agente: await agenteParaLead(conv.leadId),
+  });
+  const tipo = r.intencion?.tipo || null;
+
+  if (tipo && TIPOS_POSTVENTA.includes(tipo)) {
+    const texto = respuestaPostventa(nombreLead || c.nombre);
+    const gmailId = await responderHilo(c, texto, [], modo);
+    await guardarDeAli(conv.id, texto, gmailId, modo);
+    await anotar(conv.id, `🧾 Correo de ${tipo} → postventa. Aviso enviado al grupo MKT | Alimin.`);
+    await avisarPostventa(c, r.intencion?.resumen || null, modo);
+    await etiquetar(c.id, "postventa", modo === "envio" ? "respondido" : "borrador");
+    return `postventa (${modo})`;
+  }
+
+  if (tipo === "fuera_de_tema") {
+    await anotar(conv.id, `📋 Correo fuera de tema (proveedor, corredor, trabajo u otro): Ali no responde. ${r.intencion?.resumen || ""}`.trim());
+    await etiquetar(c.id, "revisar");
+    return "fuera de tema";
+  }
+
+  // Un cliente: el lead queda en el CRM con su correo (y su teléfono si lo dejó).
+  await procesarContacto(conv.id, "correo", r.contacto, [c.texto, c.email]);
+  const leadId = (await prisma.conversation.findUnique({ where: { id: conv.id }, select: { leadId: true } }))?.leadId || null;
+
+  const texto = r.burbujas.join("\n\n").trim();
+  if (!texto) {
+    await anotar(conv.id, "⚠️ Ali no pudo escribir la respuesta a este correo: queda para una persona.");
+    await etiquetar(c.id, "revisar");
+    return "sin respuesta de Ali";
+  }
+  const gmailId = await responderHilo(c, texto, r.documentos, modo);
+  await guardarDeAli(conv.id, texto, gmailId, modo);
+  await etiquetar(c.id, modo === "envio" ? "respondido" : "borrador");
+
+  if (leadId) {
+    const telefono = detectarContacto([c.texto]).telefono || r.contacto?.telefono;
+    if (r.visita) {
+      const cuando = `${r.visita.proyecto} el ${r.visita.fecha} a las ${r.visita.hora}`;
+      await anotar(conv.id, `📅 Ali agendó por correo una visita a ${cuando}.`);
+      await pasarAlAsesor(leadId, `agendó una visita a ${cuando}`, r.visita.resumen || null);
+    } else if (r.derivacion) {
+      const pasado = await pasarAlAsesor(leadId, `pidió un asesor por correo: ${r.derivacion.motivo}`, r.derivacion.resumen);
+      if (!pasado) await avisarAsesorDelLead(leadId, `pidió un asesor por correo: ${r.derivacion.motivo}`);
+    } else if (telefono) {
+      // Dejó su teléfono: lo contacta un asesor por WhatsApp (la fuga más grande del análisis del 29-11).
+      const pasado = await pasarAlAsesor(leadId, "dejó su teléfono por correo para que lo contacten");
+      if (!pasado) await avisarAsesorDelLead(leadId, "dejó su teléfono por correo para que lo contacten");
+    }
+  } else if (r.derivacion) {
+    await avisarAlGrupo(`🙋 *Cliente pide un asesor · Correo*\n\n*Cliente:* ${c.nombre || "(sin nombre)"}\n*Por qué:* ${r.derivacion.motivo}`);
+  }
+  return `respondido (${modo})`;
+}
+
+/** El lead ya era de un asesor: push a ese asesor. */
+async function avisarAsesorDelLead(leadId: string, motivo: string) {
+  const lead = await prisma.lead.findUnique({ where: { id: leadId }, select: { assignedToId: true, firstName: true, lastName: true } });
+  if (!lead?.assignedToId) return;
+  await createNotification({
+    userId: lead.assignedToId,
+    title: "📨 Tu lead escribió a bienesraices@",
+    body: `${[lead.firstName, lead.lastName].filter(Boolean).join(" ") || "Cliente"} · ${motivo}`.slice(0, 300),
+    leadId,
+    type: "INFO",
+  }).catch((e) => console.error("[ali-correo] No salió el push al asesor:", e));
+}
+
+/* ── Pasada periódica ──────────────────────────────────────────────────── */
+
+const intentos = new Map<string, number>();
+let corriendo = false;
+
+/**
+ * Desde cuándo se atienden correos: ALI_CORREO_DESDE (AAAA-MM-DD, para
+ * contestar atrasados) o, si no está, desde que se conectó la cuenta.
+ */
+async function desde(): Promise<Date | null> {
+  const env = process.env.ALI_CORREO_DESDE;
+  if (env && !Number.isNaN(Date.parse(env))) return new Date(env);
+  const e = await estadoConexion();
+  return e.conectado && e.conectadoEl ? new Date(e.conectadoEl) : null;
+}
+
+/** Corre cada pocos minutos (instrumentation.ts). Devuelve cuántos correos atendió. */
+export async function revisarCorreos(): Promise<number> {
+  const modo = modoAliCorreo();
+  if (modo === "apagada" || corriendo || !process.env.IA_SECRET) return 0;
+  corriendo = true;
+  try {
+    const inicio = await desde();
+    if (!inicio) return 0;
+    const q = `in:inbox -label:ali-visto -from:me after:${Math.floor(inicio.getTime() / 1000)}`;
+    const lista = await gmail<{ messages?: { id: string }[] }>(`messages?maxResults=${POR_PASADA}&q=${encodeURIComponent(q)}`);
+    const ids = (lista.messages || []).map((m) => m.id).reverse(); // del más antiguo al más nuevo
+    let n = 0;
+    for (const id of ids) {
+      try {
+        const r = await atenderCorreo(id, modo);
+        console.log(`[ali-correo] ${id}: ${r}`);
+        intentos.delete(id);
+        n++;
+      } catch (error) {
+        const k = (intentos.get(id) || 0) + 1;
+        intentos.set(id, k);
+        console.error(`[ali-correo] Falló el correo ${id} (intento ${k}):`, error);
+        if (k >= MAX_INTENTOS) {
+          await etiquetar(id, "revisar").catch(() => {});
+          intentos.delete(id);
+        }
+      }
+    }
+    return n;
+  } finally {
+    corriendo = false;
+  }
+}

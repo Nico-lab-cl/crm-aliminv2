@@ -136,7 +136,7 @@ export interface AvisoMeta extends Omit<Entrada, "plataforma"> {
 }
 
 const dormir = (ms: number) => new Promise((r) => setTimeout(r, ms));
-const RED: Record<Plataforma, string> = { instagram: "Instagram", facebook: "Facebook", whatsapp: "WhatsApp" };
+const RED: Record<Plataforma | "correo", string> = { instagram: "Instagram", facebook: "Facebook", whatsapp: "WhatsApp", correo: "Correo" };
 
 /* ── Entrada desde el webhook ─────────────────────────────────────────── */
 
@@ -773,9 +773,9 @@ async function buscarPorTelefono(telefono: string) {
  * y le llega el push al asesor. El aviso al grupo de WhatsApp sale solo por
  * avisosWhatsappLeads.ts, como con cualquier lead de anuncio.
  */
-async function procesarContacto(
+export async function procesarContacto(
   conversationId: string,
-  plataforma: Plataforma,
+  plataforma: Plataforma | "correo",
   deAli: RespuestaSitio["contacto"],
   textosCliente: string[]
 ) {
