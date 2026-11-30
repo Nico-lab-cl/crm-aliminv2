@@ -166,9 +166,12 @@ export async function register() {
     }, 10 * 60 * 1000);
     timerAliRedes.unref?.();
 
-    // Ali en el correo bienesraices@ (lib/aliCorreo.ts): cada 3 minutos lee
-    // la bandeja y responde (o deja borrador, según ALI_CORREO_MODO). Sin la
-    // cuenta conectada (/api/correo/conectar) la pasada no hace nada.
+    // Ali en el correo bienesraices@ (lib/aliCorreo.ts): cada minuto lee la
+    // bandeja y responde (o deja borrador, según ALI_CORREO_MODO). Sin la
+    // cuenta conectada (/api/correo/conectar) la pasada no hace nada. Se
+    // prefirió esto a un webhook de Gmail (Pub/Sub + "watch" que vence cada
+    // 7 días): con un minuto de demora es lo mismo para el cliente y no hay
+    // otra pieza que se pueda caer (Nicolás, 29-11-2026).
     const { revisarCorreos } = await import("./lib/aliCorreo");
     const timerCorreo = setInterval(async () => {
       try {
@@ -177,7 +180,7 @@ export async function register() {
       } catch (error) {
         console.error("[ali-correo] Falló la revisión del correo:", error);
       }
-    }, 3 * 60 * 1000);
+    }, 60 * 1000);
     timerCorreo.unref?.();
 
     // ¿Llegó a la visita? (lib/visitaRealizada.ts): push al asesor 2 h

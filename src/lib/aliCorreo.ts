@@ -12,7 +12,7 @@ import { correoHtml, correoTexto, type Adjunto } from "./firmaCorreo";
  * Ali responde los correos que llegan a bienesraices@aliminspa.cl (Nicolás,
  * 29-11-2026). Análisis previo: aliminspa-main/analisis-correos-bienesraices-2026-11-29.md.
  *
- * Cada pocos minutos lee la bandeja con la API de Gmail (cuenta conectada
+ * Cada minuto lee la bandeja con la API de Gmail (cuenta conectada
  * una vez desde /api/correo/conectar), y por cada correo nuevo:
  *   1. Ruido (avisos, boletines, respuestas automáticas, invitaciones de
  *      Calendar, rebotes): se etiqueta "Ali/Ignorado" y no se toca.
@@ -42,6 +42,8 @@ const SCOPE = "https://www.googleapis.com/auth/gmail.modify";
 const PERSONA_ATENDIENDO_MS = 24 * 60 * 60 * 1000;
 const POR_PASADA = 15;
 const MAX_INTENTOS = 3;
+/** Respuestas de Ali a una misma persona en 24 h antes de dejársela a una persona. */
+const MAX_RESPUESTAS_DIA = 6;
 
 export type ModoAliCorreo = "apagada" | "borrador" | "envio";
 
@@ -554,6 +556,17 @@ export async function atenderCorreo(id: string, modo = modoAliCorreo()): Promise
 
   const conv = await conversacionDe(c);
   if (!previo) await guardarDelCliente(conv.id, c);
+
+  // Tope anti-bucle: si del otro lado responde un robot (o alguien insiste sin
+  // parar), Ali no se queda contestando todo el día.
+  const respuestasHoy = await prisma.message.count({
+    where: { conversationId: conv.id, senderType: ALI_SENDER, sourceType: "DIRECT", createdAt: { gt: new Date(Date.now() - 86_400_000) } },
+  });
+  if (respuestasHoy >= MAX_RESPUESTAS_DIA) {
+    await anotar(conv.id, `⚠️ Ali ya respondió ${respuestasHoy} correos a esta persona en 24 h: este queda para una persona.`);
+    await etiquetar(c.id, "revisar");
+    return "tope diario";
+  }
 
   if (pideBaja(c.texto)) {
     await darDeBaja(c.email);
