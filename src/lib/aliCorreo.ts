@@ -1,12 +1,12 @@
 import prisma from "./prisma";
-import { ALI_SENDER } from "./ali";
+import { ALI_SENDER, DUENO_MIENTRAS_ALI } from "./ali";
 import { anotar } from "./respuestaAutomatica";
 import { enviarAlGrupo } from "./avisosWhatsappLeads";
 import { avisarAlGrupo, detectarContacto, pasarAlAsesor, procesarContacto } from "./aliRedes";
 import { memoriaDelLead } from "./memoriaLead";
 import { agenteParaLead } from "./agenteIA";
 import { createNotification } from "./notifications";
-import { aliPausada } from "./pausaAli";
+import { pausaDe } from "./pausaAli";
 import { correoHtml, correoTexto, type Adjunto } from "./firmaCorreo";
 
 /**
@@ -422,6 +422,60 @@ export function respuestaComercial(nombre: string | null) {
   ].join("\n\n");
 }
 
+/** Mensaje al grupo "MKT | Alimin" (o ALI_CORREO_GRUPO). Nunca lanza. */
+async function avisarMkt(texto: string) {
+  const url = process.env.EVOLUTION_API_URL?.replace(/\/+$/, "");
+  const apiKey = process.env.EVOLUTION_API_KEY;
+  if (!url || !apiKey) return;
+  await enviarAlGrupo(texto, {
+    url,
+    apiKey,
+    instancia: process.env.EVOLUTION_INSTANCE || "nico",
+    grupo: process.env.ALI_CORREO_GRUPO || GRUPO_MKT,
+    desde: new Date(),
+  }).catch((e) => console.error("[ali-correo] No salió el aviso al grupo MKT:", e));
+}
+
+/** ¿La misma persona escribió otro correo después de este? (para responder solo el más nuevo) */
+async function hayCorreoMasNuevo(c: Correo): Promise<boolean> {
+  const q = `from:${c.email} -in:sent -in:drafts after:${Math.floor(c.fecha.getTime() / 1000)}`;
+  const r = await gmail<{ messages?: { id: string }[] }>(`messages?maxResults=5&q=${encodeURIComponent(q)}`);
+  const otros = (r.messages || []).filter((m) => m.id !== c.id);
+  if (!otros.length) return false;
+  // after: es por segundo; se confirma con la fecha real de cada uno. Una
+  // respuesta automática que Ali ya ignoró no cuenta como "correo más nuevo".
+  const ignorado = await idDeEtiqueta("ignorado");
+  for (const m of otros) {
+    const x = await gmail<{ internalDate: string; labelIds?: string[] }>(`messages/${m.id}?format=minimal`);
+    if (Number(x.internalDate) > c.fecha.getTime() && !(x.labelIds || []).includes(ignorado)) return true;
+  }
+  return false;
+}
+
+/**
+ * Escribió alguien con quien Ali está en pausa (le respondió una persona desde
+ * el CRM web): aviso al grupo MKT y push a su asesor, si tiene uno.
+ */
+async function avisarCorreoEnPausa(c: Correo, leadId: string | null, pausadaPor: string | null) {
+  await avisarMkt(
+    [
+      "📨 *Correo de un contacto con Ali en pausa · bienesraices@*",
+      "",
+      `*De:* ${c.nombre || "(sin nombre)"}`,
+      `*Asunto:* ${c.asunto || "(sin asunto)"}`,
+      `*Escribió:* ${c.texto.replace(/\s+/g, " ").slice(0, 300)}`,
+      "",
+      `Ali no le responde porque está en pausa con este contacto${pausadaPor ? ` (la pausó ${pausadaPor})` : ""}.`,
+      "📂 Respóndele desde el CRM web: Correo bienesraices → Ali → *Ali en pausa*.",
+    ].join("\n")
+  );
+  if (!leadId) return;
+  const lead = await prisma.lead.findUnique({ where: { id: leadId }, select: { assignedToId: true } });
+  if (lead?.assignedToId && lead.assignedToId !== DUENO_MIENTRAS_ALI) {
+    await avisarAsesorDelLead(leadId, "volvió a escribir a bienesraices@ y Ali está en pausa: respóndele tú");
+  }
+}
+
 /** Aviso al grupo "MKT | Alimin" de un correo comercial (nunca al grupo de leads). */
 async function avisarComercial(c: Correo, resumen: string | null, modo: ModoAliCorreo) {
   const url = process.env.EVOLUTION_API_URL?.replace(/\/+$/, "");
@@ -598,6 +652,14 @@ export async function atenderCorreo(id: string, modo = modoAliCorreo()): Promise
   const conv = await conversacionDe(c);
   if (!previo) await guardarDelCliente(conv.id, c);
 
+  // La misma persona escribió otra vez después (otro hilo o el mismo): este
+  // queda guardado en el CRM, para que Ali lo lea, y se responde solo el más
+  // nuevo. Antes MarEst recibió dos respuestas seguidas a dos correos viejos (30-11-2026).
+  if (await hayCorreoMasNuevo(c)) {
+    await etiquetar(c.id);
+    return "guardado: hay un correo más nuevo de la misma persona";
+  }
+
   // Tope anti-bucle: si del otro lado responde un robot (o alguien insiste sin
   // parar), Ali no se queda contestando todo el día.
   const respuestasHoy = await prisma.message.count({
@@ -611,7 +673,10 @@ export async function atenderCorreo(id: string, modo = modoAliCorreo()): Promise
 
   // Alguien respondió desde el CRM web y dejó a Ali en pausa con este contacto
   // (Nicolás, 29-11-2026): Ali no contesta hasta que la reactiven.
-  if (await aliPausada(conv.id)) {
+  const pausa = await pausaDe(conv.id);
+  if (pausa) {
+    // Nadie se enteraba (solo quedaba la etiqueta): aviso al grupo MKT y push al asesor del lead.
+    await avisarCorreoEnPausa(c, conv.leadId, pausa.pausadaPor);
     await etiquetar(c.id, "pausada");
     return "Ali en pausa con este contacto";
   }
@@ -748,6 +813,42 @@ async function desde(): Promise<Date | null> {
   return e.conectado && e.conectadoEl ? new Date(e.conectadoEl) : null;
 }
 
+/* ── Alerta si se cae la conexión con Gmail ─────────────────────────────── */
+
+/**
+ * Si cambian la contraseña de bienesraices@ o quitan el permiso, Gmail deja
+ * de responder y Ali se calla sin que nadie lo note. Tras FALLAS_PARA_ALERTA
+ * pasadas seguidas con error (una por minuto) sale un aviso al grupo MKT, como
+ * máximo una vez cada 6 h, y otro cuando vuelve.
+ */
+const FALLAS_PARA_ALERTA = 10;
+const ALERTA_CADA_MS = 6 * 60 * 60 * 1000;
+let fallasGmail = 0;
+let alertaEnviada = 0;
+
+async function registrarFallaGmail(error: unknown) {
+  fallasGmail++;
+  if (fallasGmail < FALLAS_PARA_ALERTA || Date.now() - alertaEnviada < ALERTA_CADA_MS) return;
+  alertaEnviada = Date.now();
+  const base = (process.env.NEXTAUTH_URL || "https://crm.aliminlomasdelmar.com").replace(/\/+$/, "");
+  await avisarMkt(
+    [
+      `⚠️ *Ali no puede leer el correo ${BUZON}*`,
+      "",
+      `Lleva ${fallasGmail} minutos sin poder entrar a Gmail, así que no está respondiendo correos.`,
+      `*Error:* ${String((error as Error)?.message || error).slice(0, 200)}`,
+      "",
+      `Si cambió la contraseña o se quitó el permiso, hay que volver a conectar la cuenta (con sesión de administrador): ${base}/api/correo/conectar`,
+    ].join("\n")
+  );
+}
+
+async function registrarGmailOk() {
+  if (alertaEnviada) await avisarMkt(`✅ Ali volvió a leer el correo ${BUZON} y sigue respondiendo.`);
+  fallasGmail = 0;
+  alertaEnviada = 0;
+}
+
 /** Corre cada pocos minutos (instrumentation.ts). Devuelve cuántos correos atendió. */
 export async function revisarCorreos(): Promise<number> {
   const modo = modoAliCorreo();
@@ -757,7 +858,14 @@ export async function revisarCorreos(): Promise<number> {
     const inicio = await desde();
     if (!inicio) return 0;
     const q = `in:inbox -label:ali-visto -from:me after:${Math.floor(inicio.getTime() / 1000)}`;
-    const lista = await gmail<{ messages?: { id: string }[] }>(`messages?maxResults=${POR_PASADA}&q=${encodeURIComponent(q)}`);
+    let lista: { messages?: { id: string }[] };
+    try {
+      lista = await gmail<{ messages?: { id: string }[] }>(`messages?maxResults=${POR_PASADA}&q=${encodeURIComponent(q)}`);
+    } catch (error) {
+      await registrarFallaGmail(error);
+      throw error;
+    }
+    await registrarGmailOk();
     const ids = (lista.messages || []).map((m) => m.id).reverse(); // del más antiguo al más nuevo
     let n = 0;
     for (const id of ids) {
