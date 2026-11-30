@@ -157,6 +157,7 @@ const ETIQUETAS = {
   ignorado: "Ali/Ignorado",
   pausada: "Ali/Pausada",
   equipo: "Ali/Equipo",
+  comercial: "Ali/Comercial",
 } as const;
 export type Etiqueta = keyof typeof ETIQUETAS;
 export { ETIQUETAS };
@@ -411,6 +412,42 @@ export function respuestaPostventa(nombre: string | null) {
 }
 
 /** Aviso al grupo "MKT | Alimin". Sin correo ni teléfono del cliente: el detalle está en Gmail. */
+/** Respuesta fija a quien quiere hacer negocios con Alimin: no promete nada. */
+export function respuestaComercial(nombre: string | null) {
+  return [
+    saludo(nombre),
+    "Le escribe Ali, del equipo de Alimin. Muchas gracias por escribirnos y por su propuesta.",
+    "Ya la compartí con nuestro equipo comercial, que la revisará y se pondrá en contacto con usted si hay interés.",
+    "Quedo atento a cualquier consulta.",
+  ].join("\n\n");
+}
+
+/** Aviso al grupo "MKT | Alimin" de un correo comercial (nunca al grupo de leads). */
+async function avisarComercial(c: Correo, resumen: string | null, modo: ModoAliCorreo) {
+  const url = process.env.EVOLUTION_API_URL?.replace(/\/+$/, "");
+  const apiKey = process.env.EVOLUTION_API_KEY;
+  if (!url || !apiKey) return;
+  const texto = [
+    "💼 *Correo comercial · bienesraices@*",
+    "",
+    `*De:* ${c.nombre || "(sin nombre)"}`,
+    `*Asunto:* ${c.asunto || "(sin asunto)"}`,
+    `*Qué propone:* ${(resumen || c.texto).replace(/\s+/g, " ").slice(0, 400)}`,
+    "",
+    modo === "envio"
+      ? "🤖 Ali le respondió que su propuesta pasa al equipo comercial. No se asignó a ningún asesor."
+      : "🤖 Ali dejó un borrador en Gmail (falta enviarlo). No se asignó a ningún asesor.",
+    `📂 En el CRM web: Correo bienesraices → Ali → *Comercial*.`,
+  ].join("\n");
+  await enviarAlGrupo(texto, {
+    url,
+    apiKey,
+    instancia: process.env.EVOLUTION_INSTANCE || "nico",
+    grupo: process.env.ALI_CORREO_GRUPO || GRUPO_MKT,
+    desde: new Date(),
+  }).catch((e) => console.error("[ali-correo] No salió el aviso comercial al grupo MKT:", e));
+}
+
 async function avisarPostventa(c: Correo, resumen: string | null, modo: ModoAliCorreo) {
   const url = process.env.EVOLUTION_API_URL?.replace(/\/+$/, "");
   const apiKey = process.env.EVOLUTION_API_KEY;
@@ -629,8 +666,21 @@ export async function atenderCorreo(id: string, modo = modoAliCorreo()): Promise
     return `postventa (${modo})`;
   }
 
+  // Quiere hacer negocios con Alimin (vendernos un terreno, corredor, alianza,
+  // proveedor, gerencia): Ali responde cordial, el aviso va al grupo
+  // "MKT | Alimin" y NO se crea lead ni se asigna asesor (Nicolás, 30-11-2026).
+  if (tipo === "comercial") {
+    const texto = respuestaComercial(nombreLead || c.nombre);
+    const gmailId = await responderHilo(c, texto, [], modo);
+    await guardarDeAli(conv.id, texto, gmailId, modo);
+    await anotar(conv.id, `💼 Correo comercial (no es un comprador): no pasa a un asesor. Aviso enviado al grupo MKT | Alimin. ${r.intencion?.resumen || ""}`.trim());
+    await avisarComercial(c, r.intencion?.resumen || null, modo);
+    await etiquetar(c.id, "comercial", modo === "envio" ? "respondido" : "borrador");
+    return `comercial (${modo})`;
+  }
+
   if (tipo === "fuera_de_tema") {
-    await anotar(conv.id, `📋 Correo fuera de tema (proveedor, corredor, trabajo u otro): Ali no responde. ${r.intencion?.resumen || ""}`.trim());
+    await anotar(conv.id, `📋 Correo fuera de tema (spam, trabajo u otro): Ali no responde. ${r.intencion?.resumen || ""}`.trim());
     await etiquetar(c.id, "revisar");
     return "fuera de tema";
   }
