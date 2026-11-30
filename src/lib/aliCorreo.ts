@@ -34,7 +34,7 @@ import { correoHtml, correoTexto, type Adjunto } from "./firmaCorreo";
 export const CORREO_PLATFORM = "correo";
 export const BUZON = "bienesraices@aliminspa.cl";
 const TOKEN_PLATFORM = "gmail_bienesraices";
-const NOMBRE_REMITENTE = "Ali · Equipo Alimin";
+export const NOMBRE_REMITENTE = "Ali · Equipo Alimin";
 /** Grupo "MKT | Alimin" (el mismo de presupuestoMeta.ts). */
 const GRUPO_MKT = "120363386493353789@g.us";
 const API = "https://gmail.googleapis.com/gmail/v1/users/me";

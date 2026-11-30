@@ -69,6 +69,18 @@ export async function runProcessBacklog() {
   };
 }
 
+/** Etapas en que ya no se espera la visita. */
+const VISITA_CERRADOS = ["PERDIDO", "RESERVADO", "RESERVA_POR_FIRMAR", "RESERVA_PAGADA", "PIE_POR_PAGAR", "PAGO_CUOTAS", "VENTA_CERRADA"];
+const horaDeVisita = (d: Date) =>
+  new Date(d).toLocaleTimeString("es-CL", { timeZone: "America/Santiago", hour: "2-digit", minute: "2-digit", hour12: false });
+
+/**
+ * Avisos al ASESOR la víspera (23-25 h antes) y 1 h antes de la visita.
+ * Antes solo corrían si alguien llamaba a /api/cron/visit-reminders y nadie
+ * lo hacía (30-11-2026: ningún aviso salió para las 6 visitas del 28-29).
+ * Ahora también corre cada 10 min desde instrumentation.ts. El recordatorio
+ * al cliente está en recordatorioVisita.ts.
+ */
 export async function runVisitReminders() {
   const now = new Date();
 
@@ -82,7 +94,8 @@ export async function runVisitReminders() {
 
   const leads1d = await (prisma as any).lead.findMany({
     where: {
-      status: "VISITA",
+      // No solo "VISITA": el asesor puede haber movido la etapa y la visita sigue en pie (30-11-2026).
+      status: { notIn: VISITA_CERRADOS },
       visitReminderSent1d: false,
       visitDate: { gte: dayStart, lte: dayEnd },
     },
@@ -92,8 +105,8 @@ export async function runVisitReminders() {
     if (lead.assignedToId) {
       await createNotification({
         userId: lead.assignedToId,
-        title: "🗓️ Visita Mañana",
-        body: `Recuerda: Mañana tienes una visita con ${lead.firstName} ${lead.lastName || ''} en ${lead.visitProject}.`,
+        title: "🗓️ Visita mañana: confírmala",
+        body: `Mañana a las ${horaDeVisita(lead.visitDate)} tienes visita con ${[lead.firstName, lead.lastName].filter(Boolean).join(" ")} en ${lead.visitProject}. Llámalo o escríbele hoy para confirmar que viene.`,
         leadId: lead.id,
         type: "REMINDER",
       });
@@ -106,7 +119,7 @@ export async function runVisitReminders() {
 
   const leads1h = await (prisma as any).lead.findMany({
     where: {
-      status: "VISITA",
+      status: { notIn: VISITA_CERRADOS },
       visitReminderSent1h: false,
       visitDate: { gte: hourStart, lte: hourEnd },
     },

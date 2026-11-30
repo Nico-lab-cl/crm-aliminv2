@@ -64,7 +64,7 @@ export function separarEnlaces(texto: string): { texto: string; enlaces: { titul
 }
 
 /** Manda una burbuja de Ali por Messenger/Instagram: si trae enlaces, como botón. */
-async function enviarBurbujaMeta(psid: string, texto: string) {
+export async function enviarBurbujaMeta(psid: string, texto: string) {
   const { texto: limpio, enlaces } = separarEnlaces(texto);
   if (enlaces.length && limpio) {
     const { res } = await enviarPlantilla({ recipient: { id: psid }, messaging_type: "RESPONSE" }, { texto: limpio, enlaces });
@@ -263,6 +263,8 @@ interface RespuestaSitio {
   derivacion: { motivo: string; resumen: string } | null;
   /** resumen: lo que Ali le deja al asesor que acompaña la visita (sin teléfono ni correo). */
   visita: { proyecto: string; fecha: string; hora: string; resumen?: string | null } | null;
+  /** La visita que la persona le pidió cancelar a Ali (el lead se actualiza en syncLeads.ts). */
+  visitaCancelada?: { proyecto: string; fecha: string; hora: string; motivo: string | null } | null;
   /** Texto para responder en público bajo el comentario (sin precios). */
   publica: string | null;
   /** Planos, brochures y ebooks que Ali eligió mandar después de sus mensajes. */
@@ -567,6 +569,11 @@ async function responder(a: AvisoMeta) {
       if (!pasado) await avisarVisitaAlAsesor(leadId, plataforma, cuando, resumen);
     }
   }
+  if (r.visitaCancelada && !r.visita) {
+    // El lead y el aviso al asesor los pone syncLeads.ts al ver la reserva cancelada.
+    const c = r.visitaCancelada;
+    await anotar(conversationId, `❌ Ali canceló la visita a ${c.proyecto} del ${c.fecha} a las ${c.hora}.${c.motivo ? `\nMotivo: ${c.motivo}` : ""}`);
+  }
   if (r.derivacion) {
     // En los chats con "pausa hasta reactivar", derivar deja a Ali en pausa.
     await pausarSiCorresponde(conversationId, "Ali", "derivó a un asesor");
@@ -591,6 +598,7 @@ async function pedirAlSitio(cuerpo: unknown): Promise<RespuestaSitio> {
     contacto: d.contacto ?? null,
     derivacion: d.derivacion ?? null,
     visita: d.visita ?? null,
+    visitaCancelada: d.visitaCancelada ?? null,
     publica: typeof d.publica === "string" && d.publica.trim() ? d.publica.trim().slice(0, 1500) : null,
     documentos: documentosValidos(d.documentos, base),
   };

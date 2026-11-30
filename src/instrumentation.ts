@@ -189,7 +189,23 @@ export async function register() {
     // Lead con asesor que la IA marcó como calificado (lib/avisoCalificadoIA.ts):
     // push al asesor y aviso al grupo, una vez por lead cada 7 días.
     const { avisarCalificadosIA } = await import("./lib/avisoCalificadoIA");
+    // Visitas que vienen (30-11-2026): recordatorio al cliente la víspera y el
+    // mismo día (lib/recordatorioVisita.ts) y aviso al asesor para que la
+    // confirme (runVisitReminders, que antes nadie llamaba).
+    const { recordarVisitas } = await import("./lib/recordatorioVisita");
+    const { runVisitReminders } = await import("./lib/cronJobs");
     const timerVisitas = setInterval(async () => {
+      try {
+        const n = await recordarVisitas();
+        if (n) console.log(`[visitas] Se recordó la visita a ${n} clientes.`);
+      } catch (error) {
+        console.error("[visitas] Falló el recordatorio de visitas al cliente:", error);
+      }
+      try {
+        await runVisitReminders();
+      } catch (error) {
+        console.error("[visitas] Falló el aviso de visitas al asesor:", error);
+      }
       try {
         const n = await preguntarVisitasPasadas();
         if (n) console.log(`[visitas] Se preguntó a los asesores por ${n} visitas pasadas.`);

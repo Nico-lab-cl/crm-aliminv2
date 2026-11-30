@@ -406,6 +406,9 @@ async function syncExternalBookingsInterno({ ultimosDias }: OpcionesSync) {
               visitProject: booking.proyecto,
               status: "VISITA",
               lastActivity: "Visita programada (Web)",
+              // Visita nueva: sus avisos de víspera y de 1 h al asesor parten de cero.
+              visitReminderSent1d: false,
+              visitReminderSent1h: false,
               // Se suma a las notas que ya tenía (por ejemplo, lo que anotó Ali
               // de la conversación): antes las reemplazaba y el asesor perdía el contexto.
               notes: [existingLead.notes, `Visita programada vía web: ${booking.proyecto} para el ${dateStr} a las ${timePart}`]
@@ -464,10 +467,77 @@ async function syncExternalBookingsInterno({ ultimosDias }: OpcionesSync) {
     }
 
     console.log(`Booking sync completed. Successfully synced ${syncedCount} bookings.`);
+    try {
+      const canceladas = await syncVisitasCanceladas();
+      if (canceladas) console.log(`[visitas] ${canceladas} visitas canceladas sacadas de la agenda.`);
+    } catch (error) {
+      console.error("[visitas] Falló la revisión de visitas canceladas:", error);
+    }
     return { success: true, count: syncedCount };
 
   } catch (error: any) {
     console.error("Critical error during bookings sync:", error);
     return { success: false, error: error.message };
   }
+}
+
+/**
+ * Visitas canceladas (30-11-2026). Ali cancela la reserva en el sitio
+ * (bookings.status = 'cancelled') cuando la persona lo pide, o la reemplaza
+ * al reagendar. Acá el lead deja de tener esa visita: sin esto seguía en la
+ * agenda, el asesor iba al terreno y quedaba marcado "No llegó" (Italo,
+ * 29-11-2026, había cancelado por Instagram el día antes).
+ *
+ * Si la persona ya tiene otra visita confirmada (reagendó), no se avisa nada:
+ * la visita nueva entra por el sync de arriba con su propio aviso.
+ */
+async function syncVisitasCanceladas(): Promise<number> {
+  const res = await queryExternal(`
+    SELECT id, email, proyecto, fecha, hora
+      FROM bookings
+     WHERE status = 'cancelled' AND fecha > now() - interval '1 day'
+  `);
+  let n = 0;
+  for (const b of res.rows) {
+    const lead = await (prisma as any).lead.findFirst({
+      where: { bookingId: b.id },
+      select: { id: true, firstName: true, lastName: true, assignedToId: true, status: true },
+    });
+    if (!lead) continue;
+
+    const otra = await queryExternal(
+      `SELECT 1 FROM bookings WHERE lower(email) = lower($1) AND status = 'confirmed' AND fecha > now() LIMIT 1`,
+      [b.email]
+    );
+    if (otra.rows.length) continue; // Reagendó: el sync de visitas pone la nueva.
+
+    const dia = new Date(b.fecha).toLocaleDateString("es-CL", { timeZone: "America/Santiago", weekday: "long", day: "numeric", month: "numeric" });
+    const cuando = `${b.proyecto} el ${dia} a las ${b.hora}`;
+    await (prisma as any).lead.update({
+      where: { id: lead.id },
+      data: {
+        bookingId: null,
+        visited: false,
+        visitDate: null,
+        status: lead.status === "VISITA" ? "CONTACTADO" : lead.status,
+        lastActivity: "Canceló la visita",
+        lastNoteAt: new Date(),
+      },
+    });
+    await prisma.$executeRaw`
+      INSERT INTO lead_seguimientos (lead_id, usuario_id, tipo, resultado, nota)
+      VALUES (${lead.id}, NULL, 'NOTA', 'Canceló la visita', ${`Canceló su visita a ${cuando} (con Ali).`})`;
+    if (lead.assignedToId) {
+      const nombre = [lead.firstName, lead.lastName].filter(Boolean).join(" ") || "El cliente";
+      await createNotification({
+        userId: lead.assignedToId,
+        title: "❌ Visita cancelada",
+        body: `${nombre} canceló su visita a ${cuando}. Ya no está en tu agenda.`,
+        leadId: lead.id,
+        type: "VISIT",
+      }).catch((error) => console.error("[visitas] No salió el aviso de visita cancelada:", error));
+    }
+    n++;
+  }
+  return n;
 }
