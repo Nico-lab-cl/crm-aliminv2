@@ -6,6 +6,7 @@ import { ASESORES_ANUNCIABLES, enviarAlGrupo } from "./avisosWhatsappLeads";
 import { memoriaDelLead } from "./memoriaLead";
 import { agenteParaLead } from "./agenteIA";
 import { oficinaDice } from "./oficina";
+import { carpetaDeGuia, documentoParaCliente } from "./carpetasDrive";
 import { aliWhatsappActiva, enviarArchivoWhatsapp, enviarTextoWhatsapp, marcarLeidoWhatsapp, numeroDePsid, waIdDePsid } from "./whatsapp";
 import { aliPausada, asegurarTablaPausas, pausarSiCorresponde, usaPausaHastaReactivar } from "./pausaAli";
 import {
@@ -553,7 +554,7 @@ async function responder(a: AvisoMeta) {
     // Meta permite un solo mensaje privado por comentario hasta que la persona
     // conteste: las burbujas van juntas en uno.
     // Con un solo mensaje no caben adjuntos: los documentos van como enlace.
-    const enlaces = r.documentos.map((d) => `📎 ${d.nombre} ${d.url}`).join("\n");
+    const enlaces = r.documentos.map(documentoParaCliente).map((d) => `📎 ${d.nombre} ${d.url}`).join("\n");
     const texto = [r.burbujas.join("\n\n"), enlaces].filter(Boolean).join("\n\n");
     const privado = await graph("/me/messages", { recipient: { comment_id: a.commentId }, message: { text: texto } });
     recordar(privado.message_id);
@@ -575,9 +576,14 @@ async function responder(a: AvisoMeta) {
       // Las guías (PDF) van como botón para verlas en línea y descargarlas
       // (Patricio, 30-11-2026: un archivo de 5 MB asusta y no se abre fácil).
       if (d.tipo === "pdf") {
+        // La guía de un proyecto lleva a su carpeta de Drive, con la guía y
+        // las fotos (carpetasDrive.ts, Nicolás 01-12-2026).
+        const carpeta = carpetaDeGuia(d.url);
         const { res: msg } = await enviarPlantilla(
           { recipient: { id: conv.psid }, messaging_type: "RESPONSE" },
-          { texto: `📖 ${d.nombre.replace(/^Gu[ií]a /, "Guía de ")}`, enlaces: [{ titulo: /gu[ií]a/i.test(d.nombre) ? "Ver la guía" : "Ver el documento", url: d.url }] }
+          carpeta
+            ? { texto: `📖 Guía y fotos de ${carpeta.proyecto}`, enlaces: [{ titulo: "Ver guía y fotos", url: carpeta.url }] }
+            : { texto: `📖 ${d.nombre.replace(/^Gu[ií]a /, "Guía de ")}`, enlaces: [{ titulo: /gu[ií]a/i.test(d.nombre) ? "Ver la guía" : "Ver el documento", url: d.url }] }
         );
         recordar(msg.message_id);
         return msg.message_id as string;
