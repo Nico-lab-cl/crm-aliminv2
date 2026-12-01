@@ -563,16 +563,46 @@ async function responder(a: AvisoMeta) {
     // En público, solo "te escribimos por interno": sin precios (Marcela, 16-11-2026).
     await responderEnPublico(a.commentId, plataforma, conversationId, r.publica || undefined);
   } else {
+    // Guías de los proyectos (Nicolás, 01-12-2026): un solo mensaje con un
+    // botón a la carpeta de Drive de cada proyecto (guía y fotos), antes de la
+    // pregunta final de Ali. Antes llegaba un mensaje por guía, al último, y
+    // quedaban bajo el "¿Tienes alguna duda?" sin que se vieran.
+    const carpetas = r.documentos.map((d) => carpetaDeGuia(d.url)).filter((c): c is NonNullable<typeof c> => Boolean(c));
+    const otros = r.documentos.filter((d) => !carpetaDeGuia(d.url));
+    const ultima = r.burbujas.length - 1;
+    const preguntaAlFinal = carpetas.length > 0 && r.burbujas.length > 1 && /\?\s*\S*\s*$/.test(r.burbujas[ultima]);
+    const enviarGuias = async () => {
+      if (!carpetas.length) return;
+      await dormir(PAUSA_ENTRE_BURBUJAS_MS);
+      const una = carpetas.length === 1;
+      const texto = una ? `📖 Guía y fotos de ${carpetas[0].proyecto}` : "📖 Guías y fotos de los proyectos";
+      const { res: msg } = await enviarPlantilla(
+        { recipient: { id: conv.psid }, messaging_type: "RESPONSE" },
+        { texto, enlaces: una ? [{ titulo: "Ver guía y fotos", url: carpetas[0].url }] : carpetas.map((c) => ({ titulo: c.proyecto, url: c.url })) }
+      );
+      recordar(msg.message_id);
+      await (prisma as any).message.create({
+        data: {
+          conversationId,
+          text: `${texto}\n${carpetas.map((c) => `[Botón: ${c.proyecto}] ${c.url}`).join("\n")}`,
+          senderType: ALI_SENDER,
+          sourceType: "DIRECT",
+          sourceId: msg.message_id || null,
+        },
+      });
+    };
     for (let i = 0; i < r.burbujas.length; i++) {
       if (i > 0) {
         await dormir(PAUSA_ENTRE_BURBUJAS_MS);
         if (await asesorEscribioDesde(conv.id, inicio)) return;
       }
+      if (i === ultima && preguntaAlFinal) await enviarGuias();
       const msg = await enviarBurbujaMeta(conv.psid, r.burbujas[i]);
       recordar(msg.message_id);
       await guardar(conversationId, r.burbujas[i], msg.message_id, fuente(i, r.burbujas.length));
     }
-    await enviarDocumentos(conversationId, r.documentos, async (d) => {
+    if (!preguntaAlFinal) await enviarGuias();
+    await enviarDocumentos(conversationId, otros, async (d) => {
       // Las guías (PDF) van como botón para verlas en línea y descargarlas
       // (Patricio, 30-11-2026: un archivo de 5 MB asusta y no se abre fácil).
       if (d.tipo === "pdf") {

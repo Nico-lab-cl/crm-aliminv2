@@ -334,6 +334,16 @@ export async function enviarPlantilla(
       console.error("[auto] Meta rechazó la plantilla con botones, va en texto:", error);
     }
   } else if (respuestas.length) {
+    // Primero el botón dentro del mensaje (Nicolás, 01-12-2026: la respuesta
+    // rápida "se ve horrible", queda como un chip y después como una burbuja
+    // del cliente). El clic llega como messaging_postbacks (suscrito en
+    // Instagram y en la página). Si Meta no acepta la plantilla en la
+    // respuesta privada al comentario, se usa la respuesta rápida.
+    try {
+      return { res: await plantillaBotones(), forma: "botones" };
+    } catch (error) {
+      console.error("[auto] Meta rechazó el botón, pruebo con respuesta rápida:", error);
+    }
     try {
       const res = await graph("/me/messages", {
         ...destino,
@@ -344,12 +354,7 @@ export async function enviarPlantilla(
       });
       return { res, forma: "respuestas" };
     } catch (error) {
-      console.error("[auto] Meta rechazó las respuestas rápidas, pruebo con botón:", error);
-    }
-    try {
-      return { res: await plantillaBotones(), forma: "botones" };
-    } catch (error) {
-      console.error("[auto] Meta rechazó el botón, va solo el texto:", error);
+      console.error("[auto] Meta rechazó la respuesta rápida, va solo el texto:", error);
     }
   }
   const texto = [p.texto, ...enlaces.map((e) => `${e.titulo} 👉 ${e.url}`)].join("\n\n");
