@@ -98,7 +98,17 @@ export async function POST(req: Request) {
               console.log(`[DIRECT] Full PSID from ${platform}: ${psid}, type: ${senderType}`);
               // Sin texto, el adjunto queda como "[Audio]", "[Imagen]"…: antes se descartaba.
               const texto = webhookEvent.message.text || adjunto?.texto || "";
-              const r = await handleIncomingMessage(psid, texto, platform, "DIRECT", mid, undefined, undefined, undefined, senderType as "meta" | "advisor", undefined, adjunto?.url || null);
+              // Clic a Messenger / Instagram Direct desde un anuncio (01-12-2026):
+              // el primer mensaje trae el anuncio en "referral". Se guarda en el
+              // mensaje para que Ali sepa de dónde viene durante la sesión
+              // (Nayadeth, Messenger 30-11: llegó por "Tu terreno en El Tabo, sin
+              // banco", escribió "hola" y Ali le preguntó qué quería saber).
+              const ref = !isEcho ? webhookEvent.message.referral || webhookEvent.referral : null;
+              const anuncio: string | null = ref
+                ? ref.ads_context_data?.ad_title || ref.ad_title || (ref.source === "ADS" ? "Anuncio de Meta (clic a mensaje)" : null)
+                : null;
+              const postContentAnuncio = anuncio ? JSON.stringify({ text: anuncio, url: ref?.ads_context_data?.photo_url || null }) : null;
+              const r = await handleIncomingMessage(psid, texto, platform, "DIRECT", mid, anuncio ? ref?.ad_id || undefined : undefined, postContentAnuncio, undefined, senderType as "meta" | "advisor", undefined, adjunto?.url || null);
               if (!isEcho && texto === "[Audio]" && adjunto?.url && transcripcionActiva()) audios.push({ mid, url: adjunto.url });
               if (!isEcho) {
                 // Todos los mensajes del cliente: atenderMeta decide si responde
@@ -111,6 +121,7 @@ export async function POST(req: Request) {
                   nombre: r.nombre,
                   nueva: r.nueva,
                   conTexto: Boolean(webhookEvent.message.text),
+                  ...(anuncio ? { publicacion: anuncio } : {}),
                 });
               }
             }

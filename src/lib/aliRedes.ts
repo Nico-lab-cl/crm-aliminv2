@@ -321,7 +321,17 @@ async function enviarDocumentos(
   }
 }
 
-type MensajeBase = { text: string; senderType: string; sourceType: string; mediaUrl: string | null; createdAt: Date };
+type MensajeBase = { text: string; senderType: string; sourceType: string; mediaUrl: string | null; createdAt: Date; postContent?: string | null };
+
+/** Título del anuncio guardado en un mensaje directo (clic a Messenger / Instagram / WhatsApp). */
+function anuncioDe(postContent?: string | null): string | null {
+  if (!postContent) return null;
+  try {
+    return JSON.parse(postContent).text || null;
+  } catch {
+    return null;
+  }
+}
 
 async function responder(a: AvisoMeta) {
   const conv = await prisma.conversation.findUnique({
@@ -336,7 +346,7 @@ async function responder(a: AvisoMeta) {
       where: { conversationId: conv.id },
       orderBy: { createdAt: "desc" },
       take: 60,
-      select: { text: true, senderType: true, sourceType: true, mediaUrl: true, createdAt: true },
+      select: { text: true, senderType: true, sourceType: true, mediaUrl: true, createdAt: true, postContent: true },
     })
   ).reverse();
   const conversacion = recientes.filter((m) => m.sourceType !== EVENTO_SOURCE);
@@ -433,7 +443,12 @@ async function responder(a: AvisoMeta) {
 
   const lead = conv.lead;
   const nombreLead = [lead?.firstName, lead?.lastName].filter(Boolean).join(" ") || null;
-  const publicacion = a.publicacion || null;
+  // El anuncio llega solo con el primer mensaje: en los siguientes se toma del
+  // mensaje directo de esta sesión que lo guardó (01-12-2026).
+  const anuncioSesion = viaComentario
+    ? null
+    : [...conversacion.slice(inicioSesion)].reverse().find((m) => m.senderType === "meta" && m.sourceType === "DIRECT" && anuncioDe(m.postContent))?.postContent ?? null;
+  const publicacion = a.publicacion || anuncioDe(anuncioSesion) || null;
   // Lo anterior al corte no se pierde: va como memoria (ficha del lead, sus
   // movimientos y lo que habló antes aquí y en otros canales).
   const memoria = await memoriaDelLead(conv.id, conversacion.slice(0, inicioSesion)).catch((error) => {
