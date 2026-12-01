@@ -158,6 +158,8 @@ const ETIQUETAS = {
   pausada: "Ali/Pausada",
   equipo: "Ali/Equipo",
   comercial: "Ali/Comercial",
+  /** Correos que Ali escribe primero a quien le dio su correo en IG/FB (correoSaliente.ts). */
+  redes: "Ali/Desde redes",
 } as const;
 export type Etiqueta = keyof typeof ETIQUETAS;
 export { ETIQUETAS };

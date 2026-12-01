@@ -142,7 +142,8 @@ export async function register() {
     // pasada no hace nada.
     // También pasa a un asesor los leads de Ali que llegaron a 28 puntos o
     // tienen visita agendada.
-    const { retomarPendientes, revisarPasesAlAsesor, recuperarSinRespuesta } = await import("./lib/aliRedes");
+    const { retomarPendientes, revisarPasesAlAsesor, recuperarSinRespuesta, seguimientosRedes } = await import("./lib/aliRedes");
+    const { revisarCorreosSalientes } = await import("./lib/correoSaliente");
     const timerAliRedes = setInterval(async () => {
       try {
         const n = await retomarPendientes();
@@ -162,6 +163,20 @@ export async function register() {
         if (n) console.log(`[ali-redes] ${n} leads de Ali pasaron a un asesor.`);
       } catch (error) {
         console.error("[ali-redes] Falló la revisión de leads para pasar al asesor:", error);
+      }
+      // Seguimiento dentro de la ventana de 24 h de Meta (3 h y ~21 h), 01-12-2026.
+      try {
+        const n = await seguimientosRedes();
+        if (n) console.log(`[ali-redes] ${n} seguimientos enviados.`);
+      } catch (error) {
+        console.error("[ali-redes] Falló la revisión de seguimientos:", error);
+      }
+      // Correo de Ali a quien dio su correo en IG/FB y seguimientos de los días 2 y 5.
+      try {
+        const r = await revisarCorreosSalientes();
+        if (r.primeros || r.seguimientos) console.log(`[ali-correo-saliente] ${r.primeros} primeros correos y ${r.seguimientos} seguimientos.`);
+      } catch (error) {
+        console.error("[ali-correo-saliente] Falló la revisión de correos salientes:", error);
       }
     }, 10 * 60 * 1000);
     timerAliRedes.unref?.();

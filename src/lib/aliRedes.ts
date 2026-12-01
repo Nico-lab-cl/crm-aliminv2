@@ -64,13 +64,13 @@ export function separarEnlaces(texto: string): { texto: string; enlaces: { titul
 }
 
 /** Manda una burbuja de Ali por Messenger/Instagram: si trae enlaces, como botón. */
-export async function enviarBurbujaMeta(psid: string, texto: string) {
+export async function enviarBurbujaMeta(psid: string, texto: string, tipo: "RESPONSE" | "UPDATE" = "RESPONSE") {
   const { texto: limpio, enlaces } = separarEnlaces(texto);
   if (enlaces.length && limpio) {
-    const { res } = await enviarPlantilla({ recipient: { id: psid }, messaging_type: "RESPONSE" }, { texto: limpio, enlaces });
+    const { res } = await enviarPlantilla({ recipient: { id: psid }, messaging_type: tipo }, { texto: limpio, enlaces });
     return res;
   }
-  return graph("/me/messages", { recipient: { id: psid }, messaging_type: "RESPONSE", message: { text: texto.slice(0, 1900) } });
+  return graph("/me/messages", { recipient: { id: psid }, messaging_type: tipo, message: { text: texto.slice(0, 1900) } });
 }
 
 /**
@@ -333,6 +333,68 @@ function anuncioDe(postContent?: string | null): string | null {
   }
 }
 
+type MensajeIA = { de: "cliente" | "ali" | "asesor"; texto: string; imagenUrl?: string | null };
+
+/** Leads con el primer correo ya programado (uno por lead aunque Ali responda varias veces). */
+const primerCorreoProgramado = new Set<string>();
+
+/**
+ * Solo la conversación actual: desde el último silencio de más de 24 h. Lo
+ * anterior (un comentario de hace días ya respondido con el brochure) hacía
+ * que Ali contestara preguntas viejas (prueba del 12-11-2026).
+ */
+function inicioDeSesion(conversacion: MensajeBase[]) {
+  for (let i = conversacion.length - 1; i > 0; i--) {
+    if (conversacion[i].createdAt.getTime() - conversacion[i - 1].createdAt.getTime() > VENTANA_META_MS) return i;
+  }
+  return 0;
+}
+
+/** Mensajes del CRM → conversación para Ali (sin notas internas ni respuestas públicas). */
+function mensajesParaAli(conversacion: MensajeBase[]): MensajeIA[] {
+  return conversacion.slice(-40).flatMap((m): MensajeIA[] => {
+    if (m.senderType === "meta") {
+      const esImagen = /^\[imagen\]$/i.test(m.text);
+      const texto = m.sourceType === "COMMENT" ? `(Comentó en la publicación) ${m.text}` : m.text;
+      return [{ de: "cliente", texto, imagenUrl: esImagen && m.mediaUrl ? m.mediaUrl : null }];
+    }
+    if (m.senderType === ALI_SENDER) {
+      if (m.text.startsWith("(Respuesta pública")) return [];
+      const texto = m.text.replace(/^\[Portada del brochure\]\s*/, "");
+      // El brochure del primer contacto va marcado: Ali no lo cuenta como que ya se presentó.
+      // Sin el "[Botón: …]" que se guarda para el asesor: a Ali le basta el texto.
+      const sinBotones = texto.replace(/\n\[Botón: [^\]]*\][^\n]*/g, "");
+      return [{ de: "ali", texto: m.sourceType === AUTO_SOURCE ? `[Mensaje automático] ${sinBotones}` : texto }];
+    }
+    if (m.senderType === "advisor") return [{ de: "asesor", texto: m.text }];
+    return [];
+  });
+}
+
+/**
+ * La sesión actual de un chat de IG/FB lista para Ali: la usan los
+ * seguimientos y el primer correo (correoSaliente.ts), que no responden a un
+ * mensaje recién llegado.
+ */
+export async function sesionDelChat(conversationId: string) {
+  const conv = await prisma.conversation.findUnique({ where: { id: conversationId }, include: { lead: true } });
+  if (!conv) return null;
+  const recientes: MensajeBase[] = (
+    await prisma.message.findMany({
+      where: { conversationId },
+      orderBy: { createdAt: "desc" },
+      take: 60,
+      select: { text: true, senderType: true, sourceType: true, mediaUrl: true, createdAt: true, postContent: true },
+    })
+  ).reverse();
+  const conversacion = recientes.filter((m) => m.sourceType !== EVENTO_SOURCE);
+  const inicio = inicioDeSesion(conversacion);
+  const sesion = conversacion.slice(inicio);
+  const anuncio = [...sesion].reverse().find((m) => m.senderType === "meta" && m.sourceType === "DIRECT" && anuncioDe(m.postContent))?.postContent ?? null;
+  const memoria = await memoriaDelLead(conv.id, conversacion.slice(0, inicio)).catch(() => null);
+  return { conv, conversacion, sesion, mensajes: mensajesParaAli(sesion), publicacion: anuncioDe(anuncio), memoria };
+}
+
 async function responder(a: AvisoMeta) {
   const conv = await prisma.conversation.findUnique({
     where: { id: a.conversationId },
@@ -412,34 +474,8 @@ async function responder(a: AvisoMeta) {
     return;
   }
 
-  type MensajeIA = { de: "cliente" | "ali" | "asesor"; texto: string; imagenUrl?: string | null };
-  // Solo la conversación actual: desde el último silencio de más de 24 h. Lo
-  // anterior (un comentario de hace días ya respondido con el brochure) hacía
-  // que Ali contestara preguntas viejas (prueba del 12-11-2026).
-  let inicioSesion = 0;
-  for (let i = conversacion.length - 1; i > 0; i--) {
-    if (conversacion[i].createdAt.getTime() - conversacion[i - 1].createdAt.getTime() > VENTANA_META_MS) {
-      inicioSesion = i;
-      break;
-    }
-  }
-  const mensajes: MensajeIA[] = conversacion.slice(inicioSesion).slice(-40).flatMap((m): MensajeIA[] => {
-    if (m.senderType === "meta") {
-      const esImagen = /^\[imagen\]$/i.test(m.text);
-      const texto = m.sourceType === "COMMENT" ? `(Comentó en la publicación) ${m.text}` : m.text;
-      return [{ de: "cliente", texto, imagenUrl: esImagen && m.mediaUrl ? m.mediaUrl : null }];
-    }
-    if (m.senderType === ALI_SENDER) {
-      if (m.text.startsWith("(Respuesta pública")) return [];
-      const texto = m.text.replace(/^\[Portada del brochure\]\s*/, "");
-      // El brochure del primer contacto va marcado: Ali no lo cuenta como que ya se presentó.
-      // Sin el "[Botón: …]" que se guarda para el asesor: a Ali le basta el texto.
-      const sinBotones = texto.replace(/\n\[Botón: [^\]]*\][^\n]*/g, "");
-      return [{ de: "ali", texto: m.sourceType === AUTO_SOURCE ? `[Mensaje automático] ${sinBotones}` : texto }];
-    }
-    if (m.senderType === "advisor") return [{ de: "asesor", texto: m.text }];
-    return [];
-  });
+  const inicioSesion = inicioDeSesion(conversacion);
+  const mensajes = mensajesParaAli(conversacion.slice(inicioSesion));
 
   const lead = conv.lead;
   const nombreLead = [lead?.firstName, lead?.lastName].filter(Boolean).join(" ") || null;
@@ -596,6 +632,21 @@ async function responder(a: AvisoMeta) {
     // Sin lead de Ali (todavía no da sus datos, o ya era de un asesor): aviso de siempre.
     if (!pasado) await derivar(conversationId, plataforma, r.derivacion);
   }
+  // Dio su correo en Instagram o Facebook: Ali le escribe por correo con la
+  // información (correoSaliente.ts, Nicolás 01-12-2026), 5 minutos después
+  // por si lo corrige. Si el CRM se reinicia antes, lo manda la pasada de cada
+  // 10 minutos. Import dinámico: correoSaliente usa aliCorreo, que a su vez
+  // importa este archivo.
+  if (leadId && plataforma !== "whatsapp" && !primerCorreoProgramado.has(leadId)) {
+    primerCorreoProgramado.add(leadId);
+    const t = setTimeout(() => {
+      primerCorreoProgramado.delete(leadId);
+      import("./correoSaliente")
+        .then((m) => m.primerCorreoSiCorresponde(leadId, conversationId))
+        .catch((error) => console.error(`[ali-redes] No se pudo revisar el primer correo de ${leadId}:`, error));
+    }, 5 * 60 * 1000 + 15_000);
+    t.unref?.();
+  }
 }
 
 async function pedirAlSitio(cuerpo: unknown): Promise<RespuestaSitio> {
@@ -610,6 +661,7 @@ async function pedirAlSitio(cuerpo: unknown): Promise<RespuestaSitio> {
   const d = (await res.json()) as Partial<RespuestaSitio>;
   return {
     burbujas: Array.isArray(d.burbujas) ? d.burbujas.filter((b) => typeof b === "string" && b.trim()) : [],
+    silencio: d.silencio === true,
     contacto: d.contacto ?? null,
     derivacion: d.derivacion ?? null,
     visita: d.visita ?? null,
@@ -1115,6 +1167,211 @@ async function pasarAPersona(conversationId: string, leadId: string | null) {
   const pasado = leadId ? await pasarAlAsesor(leadId, motivo) : false;
   // Solo push al asesor: el grupo de leads no recibe fallas técnicas (Nicolás, 22-11-2026).
   await pedirUnaPersona(conversationId, `${motivo}. El cliente está esperando: respóndele desde aquí.`, motivo, { avisar: !pasado, alGrupo: false });
+}
+
+/* ── Seguimiento dentro de la ventana de 24 h de Meta ─────────────────── */
+
+/*
+ * Nicolás, 01-12-2026: aprovechar la ventana de 24 h que da Meta desde el
+ * último mensaje de la persona. Si deja de responder después de un mensaje de
+ * Ali, Ali le escribe dos veces como máximo:
+ *   1. a las 3 h de su último mensaje de Ali, retomando lo que preguntó;
+ *   2. a las ~21 h del último mensaje de la persona, antes de que se cierre
+ *      la ventana, pidiéndole el correo para seguir por ahí.
+ * Solo conversaciones que lleva Ali (si escribió un asesor, no), solo DM (un
+ * comentario no abre ventana para escribir más de una vez) y solo entre las
+ * 9:00 y las 22:00 de Chile. Ali decide si corresponde: si la conversación
+ * terminó, responde [SIN_RESPUESTA] y no sale nada. Cada mensaje nuevo de la
+ * persona abre una ventana nueva, con sus propios dos seguimientos.
+ * ALI_SEGUIMIENTO_ACTIVO=false lo apaga sin desplegar.
+ */
+const SEGUIMIENTO_1_MS = 3 * 60 * 60 * 1000;
+const SEGUIMIENTO_2_MS = 20 * 60 * 60 * 1000;
+/** Margen antes de que Meta cierre la ventana (24 h). */
+const FIN_VENTANA_MS = 23.5 * 60 * 60 * 1000;
+const ENTRE_SEGUIMIENTOS_MS = 2 * 60 * 60 * 1000;
+const HORA_HABIL_DESDE = 9;
+const HORA_HABIL_HASTA = 22;
+
+function horaChile(d: Date) {
+  return Number(d.toLocaleString("en-US", { timeZone: "America/Santiago", hour: "numeric", hour12: false })) % 24;
+}
+const esHoraHabil = (d: Date) => horaChile(d) >= HORA_HABIL_DESDE && horaChile(d) < HORA_HABIL_HASTA;
+
+/** ¿Hay algún momento hábil entre dos fechas? (en pasos de 15 minutos) */
+function hayHoraHabil(desde: number, hasta: number) {
+  for (let t = desde; t <= hasta; t += 15 * 60 * 1000) if (esHoraHabil(new Date(t))) return true;
+  return false;
+}
+
+let tablaSeguimientos = false;
+async function asegurarTablaSeguimientos() {
+  if (tablaSeguimientos) return;
+  await prisma.$executeRawUnsafe(`
+    CREATE TABLE IF NOT EXISTS public.ali_seguimientos (
+      conversation_id TEXT NOT NULL,
+      cliente_at TEXT NOT NULL,
+      numero INT NOT NULL,
+      estado TEXT NOT NULL DEFAULT 'pendiente',
+      created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+      PRIMARY KEY (conversation_id, cliente_at, numero)
+    )`);
+  tablaSeguimientos = true;
+}
+
+/** Qué seguimiento le toca ahora a una conversación (o null). */
+export function seguimientoQueToca(p: { ahora: number; clienteAt: number; aliAt: number; hechos: { numero: number; at: number }[] }): 1 | 2 | null {
+  const { ahora, clienteAt, aliAt, hechos } = p;
+  if (!esHoraHabil(new Date(ahora)) || ahora - clienteAt >= FIN_VENTANA_MS) return null;
+  if (hechos.some((h) => h.numero === 2)) return null;
+  const ultimo = Math.max(aliAt, ...hechos.map((h) => h.at));
+  if (ahora - ultimo < ENTRE_SEGUIMIENTOS_MS) return null;
+  // El segundo, a las ~21 h; si todo ese tramo cae de noche, la última hora hábil antes (21:00–22:00).
+  const tramoDeNoche = !hayHoraHabil(clienteAt + SEGUIMIENTO_2_MS, clienteAt + FIN_VENTANA_MS);
+  const tocaSegundo =
+    ahora - clienteAt >= SEGUIMIENTO_2_MS ||
+    (tramoDeNoche && horaChile(new Date(ahora)) === HORA_HABIL_HASTA - 1 && ahora - clienteAt >= 12 * 60 * 60 * 1000);
+  if (tocaSegundo) return 2;
+  if (!hechos.length && ahora - aliAt >= SEGUIMIENTO_1_MS) return 1;
+  return null;
+}
+
+/** Corre cada 10 minutos (instrumentation.ts). Devuelve cuántos seguimientos mandó. */
+export async function seguimientosRedes(): Promise<number> {
+  if (process.env.ALI_SEGUIMIENTO_ACTIVO === "false") return 0;
+  const modo = modoAliRedes();
+  const plataformas = plataformasConAli().filter((p) => p !== "whatsapp");
+  if (!plataformas.length || !esHoraHabil(new Date())) return 0;
+  await asegurarTablaPausas();
+  await asegurarTablaSeguimientos();
+
+  // Último mensaje DM de la persona en las últimas 23,5 h, y después de él
+  // habló Ali (mensaje normal, no derivación) y nadie más.
+  const filas = await prisma.$queryRaw<{ id: string; platform: string; cliente_at: Date; ali_at: Date }[]>`
+    SELECT c.id, c.platform, cl.fecha AS cliente_at, ul.fecha AS ali_at
+      FROM "Conversation" c
+      JOIN LATERAL (
+        SELECT "createdAt" AS fecha, "sourceType" AS tipo FROM "Message"
+         WHERE "conversationId" = c.id AND "senderType" = 'meta'
+         ORDER BY "createdAt" DESC LIMIT 1
+      ) cl ON true
+      JOIN LATERAL (
+        SELECT "createdAt" AS fecha, "senderType" AS quien, "sourceType" AS tipo FROM "Message"
+         WHERE "conversationId" = c.id AND "sourceType" <> ${EVENTO_SOURCE}
+         ORDER BY "createdAt" DESC LIMIT 1
+      ) ul ON true
+     WHERE c.platform = ANY(${plataformas})
+       AND cl.tipo = 'DIRECT'
+       AND (cl.fecha AT TIME ZONE 'UTC') > now() - interval '1410 minutes'
+       AND ul.quien = 'ali' AND ul.tipo = 'DIRECT' AND ul.fecha > cl.fecha
+       AND (ul.fecha AT TIME ZONE 'UTC') < now() - interval '2 hours'
+       AND NOT EXISTS (
+         SELECT 1 FROM "Message" a WHERE a."conversationId" = c.id AND a."senderType" = 'advisor'
+            AND (a."createdAt" AT TIME ZONE 'UTC') > now() - interval '7 days'
+       )
+       AND NOT EXISTS (
+         SELECT 1 FROM "Message" n
+          WHERE n."conversationId" = c.id AND n."sourceType" = ${EVENTO_SOURCE}
+            AND n.text LIKE ${NOTA_PERSONA + "%"} AND n."createdAt" > cl.fecha
+       )
+       AND NOT EXISTS (SELECT 1 FROM public.ali_pausas p WHERE p.conversation_id = c.id)
+     ORDER BY cl.fecha
+     LIMIT 30`;
+
+  let n = 0;
+  for (const f of filas) {
+    if (turnos.has(f.id)) continue;
+    if (modo === "prueba" && !(await esCuentaDePrueba(f.id))) continue;
+    const clienteAt = f.cliente_at.toISOString();
+    const hechos = await prisma.$queryRaw<{ numero: number; at: Date }[]>`
+      SELECT numero, created_at AS at FROM public.ali_seguimientos
+       WHERE conversation_id = ${f.id} AND cliente_at = ${clienteAt}`;
+    const numero = seguimientoQueToca({
+      ahora: Date.now(),
+      clienteAt: f.cliente_at.getTime(),
+      aliAt: f.ali_at.getTime(),
+      hechos: hechos.map((h) => ({ numero: h.numero, at: new Date(h.at).getTime() })),
+    });
+    if (!numero) continue;
+    // Se reclama antes de escribir: dos CRM corriendo a la vez no lo mandan dos veces.
+    const reclamado = await prisma.$executeRaw`
+      INSERT INTO public.ali_seguimientos (conversation_id, cliente_at, numero) VALUES (${f.id}, ${clienteAt}, ${numero})
+      ON CONFLICT DO NOTHING`;
+    if (!reclamado) continue;
+    const horas = Math.round((Date.now() - f.cliente_at.getTime()) / 3_600_000);
+    let estado = "error";
+    try {
+      estado = await hacerSeguimiento(f.id, numero, horas, f.cliente_at);
+      if (estado === "enviado") n++;
+    } catch (error) {
+      console.error(`[ali-redes] Falló el seguimiento ${numero} de ${f.id}:`, error);
+    }
+    await prisma.$executeRaw`
+      UPDATE public.ali_seguimientos SET estado = ${estado}
+       WHERE conversation_id = ${f.id} AND cliente_at = ${clienteAt} AND numero = ${numero}`;
+  }
+  return n;
+}
+
+/** Escribe y manda un seguimiento. Devuelve "enviado", "silencio" o por qué no salió. */
+async function hacerSeguimiento(conversationId: string, numero: 1 | 2, horas: number, clienteAt: Date): Promise<string> {
+  const s = await sesionDelChat(conversationId);
+  if (!s || !(["instagram", "facebook"] as string[]).includes(s.conv.platform)) return "sin conversación";
+  const plataforma = s.conv.platform as "instagram" | "facebook";
+  // Algo cambió desde la consulta (escribió la persona o un asesor): no va.
+  const ultimo = s.conversacion[s.conversacion.length - 1];
+  if (!ultimo || ultimo.senderType !== ALI_SENDER || s.conversacion.some((m) => m.senderType === "meta" && m.createdAt > clienteAt)) return "cambió";
+
+  const lead = s.conv.lead;
+  const nombre = [lead?.firstName, lead?.lastName].filter(Boolean).join(" ") || null;
+  const correoEnviado = lead?.id ? await aliLeEscribioPorCorreo(lead.id) : false;
+  const inicio = new Date();
+  const r = await pedirAlSitio({
+    canal: plataforma,
+    tarea: `seguimiento_${numero}`,
+    horasSinRespuesta: horas,
+    conversacionId: s.conv.id,
+    via: "dm",
+    publicacion: s.publicacion,
+    cliente: { nombre, telefono: lead?.phone || null, email: lead?.email || null },
+    mensajes: s.mensajes,
+    memoria: [correoEnviado ? "Ali ya le envió un correo con la información del proyecto (a su correo)." : null, s.memoria].filter(Boolean).join("\n\n") || null,
+    agente: null,
+  });
+  if (r.silencio || !r.burbujas.length) {
+    console.log(`[ali-redes] ${conversationId}: Ali decidió no hacer el seguimiento ${numero}.`);
+    return "silencio";
+  }
+  if (await asesorEscribioDesde(conversationId, inicio)) return "cambió";
+  if (await aliPausada(conversationId)) return "pausada";
+  const nuevo = await prisma.message.findFirst({ where: { conversationId, senderType: "meta", createdAt: { gt: clienteAt } }, select: { id: true } });
+  if (nuevo) return "cambió";
+
+  for (let i = 0; i < r.burbujas.length; i++) {
+    if (i > 0) await dormir(PAUSA_ENTRE_BURBUJAS_MS);
+    // Mensaje que no responde a uno recién llegado: "UPDATE" (permitido dentro de las 24 h).
+    const msg = await enviarBurbujaMeta(s.conv.psid, r.burbujas[i], "UPDATE");
+    recordar(msg.message_id);
+    await guardar(conversationId, r.burbujas[i], msg.message_id, "DIRECT");
+  }
+  await anotar(
+    conversationId,
+    `🔁 Seguimiento ${numero} de Ali: la persona llevaba ${horas} h sin responder${numero === 2 ? " (último antes de que Meta cierre la ventana de 24 h)" : ""}.`
+  );
+  // Si en el segundo le pide el correo y la persona lo da, el lead y el
+  // primer correo salen por el flujo normal cuando responda.
+  return "enviado";
+}
+
+/** ¿Ali ya le escribió por correo a este lead? (correoSaliente.ts) */
+async function aliLeEscribioPorCorreo(leadId: string) {
+  try {
+    const filas = await prisma.$queryRaw<{ n: number }[]>`
+      SELECT count(*)::int AS n FROM public.ali_correos_salientes WHERE lead_id = ${leadId} AND message_id IS NOT NULL`;
+    return (filas[0]?.n || 0) > 0;
+  } catch {
+    return false; // La tabla aún no existe.
+  }
 }
 
 /* ── Retomar cuando el asesor no responde ─────────────────────────────── */

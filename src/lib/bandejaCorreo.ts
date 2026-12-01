@@ -39,6 +39,7 @@ export const CATEGORIAS: Record<string, { nombre: string; q: string; etiqueta?: 
   enviados: { nombre: "Enviados", q: "in:sent" },
   todos: { nombre: "Todos", q: "-in:spam -in:trash" },
   ali_respondido: { nombre: "Ali respondió", q: "label:ali-respondido" },
+  ali_redes: { nombre: "Desde redes", q: "label:ali-desde-redes" },
   ali_postventa: { nombre: "Postventa", q: "label:ali-postventa" },
   ali_comercial: { nombre: "Comercial", q: "label:ali-comercial" },
   ali_revisar: { nombre: "Para revisar", q: "label:ali-revisar" },

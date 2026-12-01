@@ -27,7 +27,33 @@ function enlazar(s: string) {
   });
 }
 
-export const FIRMA_TEXTO = ["--", "Ali", "Equipo Alimin · Terrenos en El Tabo", "aliminspa.cl · Agendar visita: aliminspa.cl/agendar-visita"].join("\n");
+/**
+ * Redes de la firma (Nicolás, 01-12-2026: "con los íconos de redes sociales y
+ * sitio web"). Las mismas cuentas del pie de aliminspa.cl y del linkinbio.
+ * Los íconos son PNG verdes en el sitio (public/assets/email): Gmail y
+ * Outlook no muestran SVG en los correos.
+ */
+const REDES = [
+  { nombre: "Sitio web", url: SITIO, icono: "web" },
+  { nombre: "Instagram", url: "https://www.instagram.com/inmobiliaria.alimin/", icono: "instagram" },
+  { nombre: "Facebook", url: "https://www.facebook.com/alimininmobiliaria/", icono: "facebook" },
+  { nombre: "TikTok", url: "https://www.tiktok.com/@inmobiliaria.alimin", icono: "tiktok" },
+  { nombre: "YouTube", url: "https://www.youtube.com/@alimininmobiliaria", icono: "youtube" },
+];
+
+const ICONOS_HTML = REDES.map(
+  (r) =>
+    `<td style="padding-right:8px;"><a href="${r.url}" title="${r.nombre}" style="text-decoration:none;"><img src="${SITIO}/assets/email/${r.icono}.png" width="26" height="26" alt="${r.nombre}" style="display:block;border:0;outline:none;width:26px;height:26px;"></a></td>`
+).join("");
+
+export const FIRMA_TEXTO = [
+  "--",
+  "Ali",
+  "Equipo Alimin · Terrenos en El Tabo",
+  "aliminspa.cl · Agendar visita: aliminspa.cl/agendar-visita",
+  "Instagram: instagram.com/inmobiliaria.alimin · Facebook: facebook.com/alimininmobiliaria",
+  "TikTok: tiktok.com/@inmobiliaria.alimin · YouTube: youtube.com/@alimininmobiliaria",
+].join("\n");
 
 export const FIRMA_HTML = `
 <table role="presentation" cellpadding="0" cellspacing="0" border="0" style="margin-top:28px;border-collapse:collapse;">
@@ -52,6 +78,11 @@ export const FIRMA_HTML = `
             <a href="${SITIO}/proyectos/lomas-del-mar" style="color:${VERDE_TEXTO};text-decoration:none;">Lomas del Mar</a>
             <span style="color:#c3c9c3;">&nbsp;|&nbsp;</span>
             <a href="${SITIO}/proyectos/arena-y-sol" style="color:${VERDE_TEXTO};text-decoration:none;">Arena y Sol</a>
+          </td>
+        </tr>
+        <tr>
+          <td colspan="2" style="padding-top:12px;">
+            <table role="presentation" cellpadding="0" cellspacing="0" border="0" style="border-collapse:collapse;"><tr>${ICONOS_HTML}</tr></table>
           </td>
         </tr>
       </table>
