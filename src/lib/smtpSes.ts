@@ -54,7 +54,16 @@ export async function enviarPorN8n(p: { para: string; nombre: string | null; asu
     const j = JSON.parse(cuerpo);
     d = (Array.isArray(j) ? j[0] : j) || {};
   } catch {}
-  const messageId = typeof d.messageId === "string" && /^<[^<>\s]+@[^<>\s]+>$/.test(d.messageId) ? d.messageId : null;
+  // SES reemplaza el Message-ID: el que llega al cliente es "<id-de-SES@región.amazonses.com>",
+  // con el id que devuelve en "250 Ok <id>" (visto el 02-12-2026 en un correo real). Con ese
+  // se guarda la copia en Gmail, para que la respuesta del cliente caiga en el mismo hilo.
+  const region = (process.env.ALI_CORREO_SES_REGION || "sa-east-1").trim();
+  const sesId = typeof d.response === "string" ? d.response.match(/\bOk\s+([0-9a-f-]{20,})/i)?.[1] : null;
+  const messageId = sesId
+    ? `<${sesId}@${region}.amazonses.com>`
+    : typeof d.messageId === "string" && /^<[^<>\s]+@[^<>\s]+>$/.test(d.messageId)
+      ? d.messageId
+      : null;
   if (Array.isArray(d.rejected) && d.rejected.length) throw new Error(`SES rechazó el destinatario: ${String(d.response || "").slice(0, 200)}`);
   return { messageId, id: typeof d.response === "string" ? d.response.slice(0, 120) : null };
 }

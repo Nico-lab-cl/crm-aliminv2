@@ -7,7 +7,7 @@
  * navy ni dorado. El logo es PNG porque Outlook no muestra webp.
  */
 
-import { documentoParaCliente } from "./carpetasDrive";
+import { documentoParaCorreo } from "./carpetasDrive";
 
 const SITIO = "https://aliminspa.cl";
 const LOGO = `${SITIO}/assets/venta-terrenos/logo-alimin-icon.png`;
@@ -104,7 +104,7 @@ export interface Adjunto {
  */
 export function correoHtml(cuerpo: string, documentos: Adjunto[] = [], firmaHtml: string = FIRMA_HTML) {
   // La guía de un proyecto va a su carpeta de Drive con guía y fotos (carpetasDrive.ts).
-  documentos = documentos.map(documentoParaCliente);
+  documentos = documentos.map(documentoParaCorreo);
   const parrafos = cuerpo
     .split(/\n\s*\n/)
     .map((p) => p.trim())
@@ -127,6 +127,6 @@ ${firmaHtml}
 }
 
 export function correoTexto(cuerpo: string, documentos: Adjunto[] = [], firmaTexto: string = FIRMA_TEXTO) {
-  const docs = documentos.map(documentoParaCliente).map((d) => `${d.nombre}: ${d.url}`).join("\n");
+  const docs = documentos.map(documentoParaCorreo).map((d) => `${d.nombre}: ${d.url}`).join("\n");
   return [cuerpo.trim(), docs, firmaTexto].filter(Boolean).join("\n\n");
 }
