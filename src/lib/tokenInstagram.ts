@@ -78,6 +78,7 @@ export async function renovarTokenInstagram(): Promise<"renovado" | "vigente" | 
     });
     cache = null;
     console.log(`[token-instagram] Renovado: vence el ${expiresAt.toISOString().slice(0, 10)}.`);
+    await avisarReparado(expiresAt);
     return "renovado";
   } catch (error) {
     console.error("[token-instagram] No se pudo renovar:", error);
@@ -86,22 +87,19 @@ export async function renovarTokenInstagram(): Promise<"renovado" | "vigente" | 
   }
 }
 
-/** Un aviso al grupo por día como máximo: el token hay que regenerarlo a mano. */
-async function avisarFalla(detalle: string) {
-  if (Date.now() - ultimoAvisoDeFalla < 24 * 3600_000) return;
-  ultimoAvisoDeFalla = Date.now();
+/**
+ * La falla se anota en la base (fila "instagram_login_falla") y no solo en
+ * memoria: el arreglo siempre pasa por un Implementar, que reinicia el
+ * proceso, y hay que saber después del reinicio que estaba caído para avisar
+ * que quedó reparado (pedido de Nicolás, 03-12-2026).
+ */
+const MARCA_FALLA = "instagram_login_falla";
+
+async function mandarAlGrupo(texto: string) {
   const url = process.env.EVOLUTION_API_URL?.replace(/\/+$/, "");
   const apiKey = process.env.EVOLUTION_API_KEY;
   const grupo = process.env.LEADS_WHATSAPP_GROUP;
   if (!url || !apiKey || !grupo) return;
-  const texto = [
-    "⚠️ *El token de Instagram dejó de funcionar*",
-    "",
-    "Ali y las respuestas automáticas no pueden responder comentarios de Instagram hasta generar uno nuevo",
-    "(Meta Developers → API de Instagram → Generar identificador) y ponerlo en META_INSTAGRAM_ACCESS_TOKEN del CRM.",
-    "",
-    `Detalle: ${detalle.slice(0, 200)}`,
-  ].join("\n");
   await enviarAlGrupo(texto, {
     url,
     apiKey,
@@ -109,4 +107,59 @@ async function avisarFalla(detalle: string) {
     grupo,
     desde: new Date(),
   }).catch((e) => console.error("[token-instagram] No salió el aviso al grupo:", e));
+}
+
+/** Un aviso al grupo por día como máximo: el token hay que regenerarlo a mano. */
+async function avisarFalla(detalle: string) {
+  // La marca va siempre (aunque hoy ya se haya avisado); create no pisa la
+  // hora de la primera falla.
+  await prisma.integrationToken
+    .upsert({
+      where: { platform: MARCA_FALLA },
+      create: { platform: MARCA_FALLA, accessToken: detalle.slice(0, 500), expiresAt: new Date() },
+      update: {},
+    })
+    .catch((e) => console.error("[token-instagram] No se pudo anotar la falla:", e));
+
+  if (Date.now() - ultimoAvisoDeFalla < 24 * 3600_000) return;
+  ultimoAvisoDeFalla = Date.now();
+  await mandarAlGrupo(
+    [
+      "⚠️ *El token de Instagram dejó de funcionar*",
+      "",
+      "Ali y las respuestas automáticas no pueden responder comentarios de Instagram hasta generar uno nuevo",
+      "(Meta Developers → API de Instagram → Generar identificador) y ponerlo en META_INSTAGRAM_ACCESS_TOKEN del CRM.",
+      "",
+      `Detalle: ${detalle.slice(0, 200)}`,
+    ].join("\n"),
+  );
+}
+
+const fechaChile = (d: Date, conHora = false) =>
+  d.toLocaleString("es-CL", {
+    timeZone: "America/Santiago",
+    day: "2-digit",
+    month: "2-digit",
+    year: "numeric",
+    ...(conHora ? { hour: "2-digit", minute: "2-digit" } : {}),
+  });
+
+/** Si había una falla anotada y el token ya se renovó bien, avisa que quedó reparado. */
+async function avisarReparado(vence: Date) {
+  const marca = await prisma.integrationToken.findUnique({ where: { platform: MARCA_FALLA } }).catch(() => null);
+  if (!marca) return;
+  // Se borra antes de mandar: si el envío falla, mejor un aviso de menos que repetirlo cada día.
+  const borrada = await prisma.integrationToken.delete({ where: { platform: MARCA_FALLA } }).catch(() => null);
+  if (!borrada) return; // otro proceso ya la tomó
+  ultimoAvisoDeFalla = 0;
+  const desde = marca.expiresAt ?? marca.updatedAt;
+  console.log("[token-instagram] Reparado: se avisa al grupo.");
+  await mandarAlGrupo(
+    [
+      "✅ *El token de Instagram ya está reparado*",
+      "",
+      "Ali y las respuestas automáticas vuelven a responder comentarios de Instagram.",
+      `Estuvo caído desde el ${fechaChile(desde, true)}. El token nuevo se renueva solo (vence el ${fechaChile(vence)}).`,
+    ].join("\n"),
+  );
 }
