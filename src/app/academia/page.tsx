@@ -6,9 +6,24 @@ import { useSession } from "next-auth/react";
 import { ArrowLeft, GraduationCap, Play, CheckCircle2, X, ChevronRight, Clock } from "lucide-react";
 import { MODULOS_ACADEMIA, CAPSULAS, type Capsula } from "@/lib/academia";
 
-/** Las cápsulas vistas se recuerdan solo en este teléfono: es una ayuda, no un registro. */
+/**
+ * Las cápsulas vistas se recuerdan en este teléfono para el avance que ve el
+ * asesor. Además cada entrada, apertura y avance se manda al CRM
+ * (/api/academia/registro) para medir cuántos asesores usan la Academia.
+ */
 const CLAVE_VISTAS = "academia:vistas";
 const archivo = (slug: string, ext: "mp4" | "jpg") => `/api/academia/${slug}.${ext}`;
+/** Avances que se informan al CRM (% del video). */
+const HITOS = [25, 50, 85, 100];
+
+function registrar(evento: "pagina" | "abrio" | "avance", capsula?: string, avance?: number) {
+  fetch("/api/academia/registro", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ evento, capsula, avance }),
+    keepalive: true,
+  }).catch(() => {});
+}
 
 function leerVistas(): string[] {
   try {
@@ -30,6 +45,26 @@ export default function AcademiaPage() {
   }, [status, router]);
 
   useEffect(() => setVistas(leerVistas()), []);
+
+  // Entró a la Academia (una vez por carga de la pantalla).
+  useEffect(() => {
+    if (status === "authenticated") registrar("pagina");
+  }, [status]);
+
+  // Abrió una cápsula: se informa y se reinician los hitos de avance.
+  const hitosEnviados = useRef<Set<number>>(new Set());
+  useEffect(() => {
+    hitosEnviados.current = new Set();
+    if (abierta) registrar("abrio", abierta.slug);
+  }, [abierta]);
+
+  const informarAvance = (pct: number) => {
+    if (!abierta) return;
+    const hito = HITOS.filter((h) => pct >= h).pop();
+    if (hito === undefined || hitosEnviados.current.has(hito)) return;
+    hitosEnviados.current.add(hito);
+    registrar("avance", abierta.slug, hito);
+  };
 
   // Mientras el video está abierto, la página de atrás no se desplaza.
   useEffect(() => {
@@ -55,7 +90,10 @@ export default function AcademiaPage() {
   // Cuenta como vista al pasar el 85% del video, no hace falta llegar al final.
   const alAvanzar = () => {
     const v = videoRef.current;
-    if (abierta && v && v.duration && v.currentTime / v.duration >= 0.85) marcarVista(abierta.slug);
+    if (!abierta || !v || !v.duration) return;
+    const fraccion = v.currentTime / v.duration;
+    informarAvance(fraccion * 100);
+    if (fraccion >= 0.85) marcarVista(abierta.slug);
   };
 
   const indice = abierta ? CAPSULAS.findIndex((c) => c.slug === abierta.slug) : -1;
@@ -172,7 +210,10 @@ export default function AcademiaPage() {
               playsInline
               preload="metadata"
               onTimeUpdate={alAvanzar}
-              onEnded={() => marcarVista(abierta.slug)}
+              onEnded={() => {
+                informarAvance(100);
+                marcarVista(abierta.slug);
+              }}
               className="max-h-full max-w-full rounded-xl bg-black"
             />
           </div>
