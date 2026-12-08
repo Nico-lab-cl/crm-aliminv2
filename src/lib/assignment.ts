@@ -106,21 +106,52 @@ export function siguienteTurno(candidatos: string[], estado: EstadoRueda): strin
  * leads al mismo tiempo, el segundo espera al primero y nunca les toca el
  * mismo turno.
  */
-async function tomarTurno(candidatos: string[]): Promise<string> {
+async function tomarTurno(candidatos: string[], rueda: string = RUEDA): Promise<string> {
   return prisma.$transaction(async (tx) => {
     await tx.$executeRaw`
       INSERT INTO "IntegrationToken" (id, platform, "accessToken", "updatedAt")
-      VALUES (${`rueda-${Date.now()}`}, ${RUEDA}, '{}', NOW())
+      VALUES (${`${rueda}-${Date.now()}`}, ${rueda}, '{}', NOW())
       ON CONFLICT (platform) DO NOTHING`;
     const filas = await tx.$queryRaw<{ accessToken: string }[]>`
-      SELECT "accessToken" FROM "IntegrationToken" WHERE platform = ${RUEDA} FOR UPDATE`;
+      SELECT "accessToken" FROM "IntegrationToken" WHERE platform = ${rueda} FOR UPDATE`;
     const estado = leerEstado(filas[0]?.accessToken);
     const elegido = siguienteTurno(candidatos, estado);
     await tx.$executeRaw`
       UPDATE "IntegrationToken" SET "accessToken" = ${JSON.stringify(estado)}, "updatedAt" = NOW()
-      WHERE platform = ${RUEDA}`;
+      WHERE platform = ${rueda}`;
     return elegido;
   });
+}
+
+/**
+ * Regla de Nicolás (08-12-2026): las visitas agendadas y los leads que suben
+ * en el lead score (Ali los pasa al llegar a 28 puntos), y también quien le
+ * pide a Ali hablar con una persona, van SOLO a Marcela y Orlando, por turnos
+ * (mitad y mitad). Bárbara sigue en la rueda general de los leads nuevos.
+ *
+ * Aplica solo a leads sin asesor (nuevos o atendidos por Ali): si el lead ya
+ * es de alguien, se queda con esa persona (lo decide quien llama).
+ *
+ * Usa su propia fila (`rueda_visitas`) para que el turno Marcela/Orlando
+ * alterne parejo y no se mezcle con la rueda de tres.
+ */
+const RUEDA_VISITAS = "rueda_visitas";
+const ASESORES_VISITAS = [MARCELA_ID, ORLANDO_ID];
+
+export async function getAsesorVisitasYPuntaje(source?: string | null): Promise<string | null> {
+  if (!AUTO_ASSIGNMENT_ENABLED) return null;
+  let candidatos = ASESORES_VISITAS.filter((id) => (ADVISOR_WEIGHTS[id] ?? 0) > 0);
+  if (MARCELA_EXCLUDED) candidatos = candidatos.filter((id) => id !== MARCELA_ID);
+  if (candidatos.length === 0) return null;
+  if (candidatos.length === 1) return candidatos[0];
+  try {
+    const elegido = await tomarTurno(candidatos, RUEDA_VISITAS);
+    console.log(`[Auto-Assignment] Rueda visitas -> ${ADVISORS.find((a) => a.id === elegido)?.name} (${source || "sin origen"})`);
+    return elegido;
+  } catch (error) {
+    console.error("[Auto-Assignment] Falló la rueda de visitas, va al azar entre Marcela y Orlando:", error);
+    return candidatos[Math.floor(Math.random() * candidatos.length)];
+  }
 }
 
 export async function getNextAdvisorId(allowedIds?: string[], source?: string | null) {

@@ -1,7 +1,7 @@
 import prisma from "./prisma";
 import { queryExternal } from "./externalDb";
 import externalPrisma from "./externalPrisma";
-import { getNextAdvisorId, MARCELA_ID, ORLANDO_ID, BARBARA_ID } from "./assignment";
+import { getNextAdvisorId, getAsesorVisitasYPuntaje, MARCELA_ID, ORLANDO_ID, BARBARA_ID } from "./assignment";
 import { createNotification } from "./notifications";
 
 const NICOLAS_ID = "initial-admin-id";
@@ -393,7 +393,7 @@ async function syncExternalBookingsInterno({ ultimosDias }: OpcionesSync) {
 
           // If not assigned yet, use round-robin
           if (!assignedToId) {
-            assignedToId = await getNextAdvisorId([MARCELA_ID, ORLANDO_ID, BARBARA_ID], "VISITA");
+            assignedToId = await getAsesorVisitasYPuntaje("VISITA");
           }
 
           // Update existing lead
@@ -420,7 +420,7 @@ async function syncExternalBookingsInterno({ ultimosDias }: OpcionesSync) {
           leadId = updatedLead.id;
         } else {
           // New lead gets assigned to Marcela/Orlando in round-robin
-          assignedToId = await getNextAdvisorId([MARCELA_ID, ORLANDO_ID, BARBARA_ID], "VISITA");
+          assignedToId = await getAsesorVisitasYPuntaje("VISITA");
 
           // Create new lead
           const newLead = await (prisma as any).lead.create({

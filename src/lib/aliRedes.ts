@@ -1,5 +1,5 @@
 import prisma from "./prisma";
-import { BARBARA_ID, MARCELA_ID, ORLANDO_ID, getNextAdvisorId } from "./assignment";
+import { BARBARA_ID, MARCELA_ID, ORLANDO_ID, getNextAdvisorId, getAsesorVisitasYPuntaje } from "./assignment";
 import { createNotification } from "./notifications";
 import { ALI_SENDER, DUENO_MIENTRAS_ALI, FUENTES_IA, HANDOFF_SOURCE, NOTA_PERSONA, avisarDerivacion, esFallaDeAli, pedirUnaPersona } from "./ali";
 import { ASESORES_ANUNCIABLES, enviarAlGrupo } from "./avisosWhatsappLeads";
@@ -1009,7 +1009,8 @@ export async function pasarAlAsesor(leadId: string, motivo: string, resumen?: st
     const lead = await prisma.lead.findUnique({ where: { id: leadId } });
     if (!lead || lead.assignedToId !== DUENO_MIENTRAS_ALI || !FUENTES_IA.includes(lead.source || "")) return false;
 
-    const asesorId = await getNextAdvisorId([MARCELA_ID, ORLANDO_ID, BARBARA_ID], lead.source);
+    // Visita, 28 puntos o pide una persona: solo Marcela u Orlando (regla del 08-12-2026).
+    const asesorId = await getAsesorVisitasYPuntaje(lead.source);
     if (!asesorId) return false;
     const r = await prisma.lead.updateMany({
       where: { id: leadId, assignedToId: DUENO_MIENTRAS_ALI },
