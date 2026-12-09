@@ -7,6 +7,7 @@ import { marcarContactado } from "@/lib/followups";
 import { asignarAlQueResponde, puedeVerConversacion } from "@/lib/ali";
 import { ErrorWhatsapp, WA_PLATFORM, enviarTextoWhatsapp, motivoRechazoWhatsapp, numeroDePsid, waIdDePsid } from "@/lib/whatsapp";
 import { pausarSiCorresponde } from "@/lib/pausaAli";
+import { TIKTOK_PLATFORM, enviarTextoTiktok, motivoRechazoTiktok } from "@/lib/tiktok";
 
 /**
  * Explica en palabras del asesor por qué Meta no dejó enviar el mensaje y qué
@@ -86,8 +87,24 @@ export async function POST(req: Request) {
       }
     }
 
+    // TikTok (Business Messaging API, lib/tiktok.ts): mismo chat privado.
+    let idTiktok: string | null = null;
+    if (conversation.platform === TIKTOK_PLATFORM) {
+      try {
+        idTiktok = await enviarTextoTiktok(conversation.psid, text);
+      } catch (error) {
+        console.error("Error de TikTok:", error);
+        return NextResponse.json(
+          { error: "Failed to send message via TikTok", motivo: motivoRechazoTiktok(error) },
+          { status: 502 }
+        );
+      }
+    }
+    // Sin transporte de Meta que llamar: chat web, WhatsApp y TikTok ya salieron arriba.
+    const sinMeta = esChatWeb || conversation.platform === WA_PLATFORM || conversation.platform === TIKTOK_PLATFORM;
+
     let metaResponse;
-    if (esChatWeb || conversation.platform === WA_PLATFORM) {
+    if (sinMeta) {
       // Sin transporte externo que llamar.
     } else if (sourceType === "DIRECT") {
       // API de Messenger
@@ -111,8 +128,8 @@ export async function POST(req: Request) {
       });
     }
 
-    let metaId: string | null = idWhatsapp;
-    if (!esChatWeb && conversation.platform !== WA_PLATFORM) {
+    let metaId: string | null = idWhatsapp || idTiktok;
+    if (!sinMeta) {
       const metaData = await metaResponse?.json();
       // Con el id de Meta guardado, el eco que devuelve el webhook se reconoce
       // como repetido y no aparece dos veces en la bandeja.

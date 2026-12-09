@@ -34,7 +34,7 @@ import { enviarPorN8n, enviarPorSes, n8nConfigurado, sesConfigurado } from "./sm
  * las credenciales de SES (SES_SMTP_*) no hace nada.
  */
 
-const FUENTES_REDES = ["Instagram - IA", "Facebook - IA"];
+const FUENTES_REDES = ["Instagram - IA", "Facebook - IA", "TikTok - IA"];
 /** Estados en que el lead ya avanzó: no se le escribe para invitarlo. */
 const ESTADOS_AVANZADOS = ["VISITA", "RESERVADO", "VENDIDO", "CLIENTE", "PERDIDO", "DESCARTADO"];
 /** Solo leads cuyo correo llegó hace poco: nunca se le escribe a la base antigua. */
@@ -229,7 +229,7 @@ async function pedirAlSitio(cuerpo: unknown) {
   };
 }
 
-const RED: Record<string, string> = { instagram: "Instagram", facebook: "Facebook" };
+const RED: Record<string, string> = { instagram: "Instagram", facebook: "Facebook", tiktok: "TikTok" };
 
 /** Asunto de respaldo, si Ali no escribió uno. */
 function asuntoPorDefecto(texto: string) {
@@ -335,7 +335,7 @@ async function escribirPrimero(
   const r = await pedirAlSitio({
     canal: "correo",
     tarea: "primer_correo",
-    origen: red === "instagram" ? "instagram" : "facebook",
+    origen: red === "instagram" || red === "tiktok" ? red : "facebook",
     conversacionId: chatConversationId,
     via: "dm",
     publicacion: s.publicacion,
@@ -434,7 +434,7 @@ export async function revisarCorreosSalientes(): Promise<{ primeros: number; seg
       JOIN "Message" n ON n."conversationId" = c.id AND n."sourceType" = 'EVENTO'
        AND (n."createdAt" AT TIME ZONE 'UTC') > now() - interval '48 hours'
        AND (n.text LIKE '🆕 Ali creó el lead%' OR (n.text LIKE '✍️ Ali completó en la ficha%' AND n.text LIKE '%correo%') OR n.text LIKE '✍️ Ali corrigió el correo%')
-     WHERE c.platform IN ('instagram', 'facebook') AND l.email IS NOT NULL AND l.source = ANY(${FUENTES_REDES})
+     WHERE c.platform IN ('instagram', 'facebook', 'tiktok') AND l.email IS NOT NULL AND l.source = ANY(${FUENTES_REDES})
        AND NOT EXISTS (
          SELECT 1 FROM public.ali_correos_salientes s
           WHERE s.lead_id = c."leadId" AND NOT (s.estado = 'fallo_temporal' AND s.intentos < ${MAX_INTENTOS})
@@ -518,7 +518,7 @@ async function seguimientoReclamado(f: Fila, numero: number): Promise<boolean> {
   const r = await pedirAlSitio({
     canal: "correo",
     tarea: numero === 1 ? "seguimiento_correo_1" : "seguimiento_correo_2",
-    origen: f.red === "instagram" ? "instagram" : "facebook",
+    origen: f.red === "instagram" || f.red === "tiktok" ? f.red : "facebook",
     conversacionId: f.correo_conversation_id || f.chat_conversation_id || f.lead_id,
     via: "dm",
     publicacion: s?.publicacion || null,

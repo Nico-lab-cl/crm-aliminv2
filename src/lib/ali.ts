@@ -28,7 +28,7 @@ export const HANDOFF_SOURCE = "HANDOFF";
 /** Dueño de los leads que crea Ali en redes mientras ella los atiende: Nicolás (12-11-2026). */
 export const DUENO_MIENTRAS_ALI = "initial-admin-id";
 /** Fuente de los leads que crea Ali en Instagram y Facebook (ver lib/aliRedes.ts). */
-export const FUENTES_IA = ["Instagram - IA", "Facebook - IA", "WhatsApp - IA", "Correo - IA"];
+export const FUENTES_IA = ["Instagram - IA", "Facebook - IA", "WhatsApp - IA", "TikTok - IA", "Correo - IA"];
 /**
  * Comienzo de las notas que piden a una persona (falla técnica de Ali,
  * mensaje delicado). Esas conversaciones entran a la bandeja y avisan al

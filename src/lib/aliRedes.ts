@@ -8,6 +8,7 @@ import { agenteParaLead } from "./agenteIA";
 import { oficinaDice } from "./oficina";
 import { carpetaDeGuia, documentoParaCliente } from "./carpetasDrive";
 import { aliWhatsappActiva, enviarArchivoWhatsapp, enviarTextoWhatsapp, marcarLeidoWhatsapp, numeroDePsid, waIdDePsid } from "./whatsapp";
+import { MAX_MENSAJES_TIKTOK, VENTANA_TIKTOK_MS, aliTiktokActiva, enviarTextoTiktok, escribiendoTiktok } from "./tiktok";
 import { aliPausada, asegurarTablaPausas, pausarSiCorresponde, usaPausaHastaReactivar } from "./pausaAli";
 import {
   AUTO_SOURCE,
@@ -124,8 +125,8 @@ export function modoAliRedes(): ModoAliRedes {
   return "apagada";
 }
 
-/** Canales donde conversa Ali fuera del sitio. WhatsApp desde el 15-11-2026 (lib/whatsapp.ts). */
-export type Plataforma = "instagram" | "facebook" | "whatsapp";
+/** Canales donde conversa Ali fuera del sitio. WhatsApp desde el 15-11-2026 (lib/whatsapp.ts), TikTok desde el 08-12-2026 (lib/tiktok.ts). */
+export type Plataforma = "instagram" | "facebook" | "whatsapp" | "tiktok";
 
 /** Un mensaje o comentario del cliente que llegó por el webhook de Meta. */
 export interface AvisoMeta extends Omit<Entrada, "plataforma"> {
@@ -137,7 +138,11 @@ export interface AvisoMeta extends Omit<Entrada, "plataforma"> {
 }
 
 const dormir = (ms: number) => new Promise((r) => setTimeout(r, ms));
-const RED: Record<Plataforma | "correo", string> = { instagram: "Instagram", facebook: "Facebook", whatsapp: "WhatsApp", correo: "Correo" };
+const RED: Record<Plataforma | "correo", string> = { instagram: "Instagram", facebook: "Facebook", whatsapp: "WhatsApp", tiktok: "TikTok", correo: "Correo" };
+/** Hasta cuándo se le puede responder: 24 h en Meta, 48 h en TikTok. */
+const ventanaDe = (p: string) => (p === "tiktok" ? VENTANA_TIKTOK_MS : VENTANA_META_MS);
+/** IG y FB: los canales con modo "prueba" (ALI_REDES_ACTIVA) y seguimientos por Meta. */
+const esMeta = (p: string) => p === "instagram" || p === "facebook";
 
 /* ── Entrada desde el webhook ─────────────────────────────────────────── */
 
@@ -401,7 +406,7 @@ async function responder(a: AvisoMeta) {
     where: { id: a.conversationId },
     include: { lead: { include: { assignedTo: { select: { name: true } } } } },
   });
-  if (!conv || !(["instagram", "facebook", "whatsapp"] as string[]).includes(conv.platform)) return;
+  if (!conv || !(["instagram", "facebook", "whatsapp", "tiktok"] as string[]).includes(conv.platform)) return;
   const plataforma = conv.platform as Plataforma;
 
   const recientes: MensajeBase[] = (
@@ -417,7 +422,7 @@ async function responder(a: AvisoMeta) {
   if (!ultimo || ultimo.senderType !== "meta") return;
 
   const ahora = Date.now();
-  if (ahora - ultimo.createdAt.getTime() > VENTANA_META_MS) return;
+  if (ahora - ultimo.createdAt.getTime() > ventanaDe(plataforma)) return;
 
   // Pausada (lib/pausaAli.ts): no responde hasta que alguien la reactive desde
   // el CRM web. Se le avisa a la persona que atiende, como cuando hay asesor.
@@ -538,7 +543,40 @@ async function responder(a: AvisoMeta) {
   let conversationId = conv.id;
   const fuente = (i: number, total: number) => (r.derivacion && i === total - 1 ? HANDOFF_SOURCE : "DIRECT");
 
-  if (plataforma === "whatsapp") {
+  if (plataforma === "tiktok") {
+    // TikTok: solo texto y hasta 10 mensajes en las 48 h desde el último de la
+    // persona (lib/tiktok.ts). Los documentos van como enlace escrito en un
+    // mensaje aparte; si no caben todos, lo que sobra va junto en el último.
+    const desdeCliente = ultimo.createdAt.getTime();
+    const enviados = conversacion.filter(
+      (m) => (m.senderType === ALI_SENDER || m.senderType === "advisor") && m.createdAt.getTime() > desdeCliente
+    ).length;
+    const enlaces = r.documentos
+      .map((d) => {
+        const carpeta = carpetaDeGuia(d.url);
+        if (carpeta) return `📖 Guía y fotos de ${carpeta.proyecto}: ${carpeta.url}`;
+        const doc = documentoParaCliente(d);
+        return `📎 ${doc.nombre}: ${doc.url}`;
+      })
+      .filter((t, i, a) => a.indexOf(t) === i)
+      .join("\n");
+    let mensajes = [...r.burbujas, ...(enlaces ? [enlaces] : [])];
+    const caben = Math.max(0, MAX_MENSAJES_TIKTOK - enviados);
+    if (!caben) {
+      await anotarFalla(conv.id, "TikTok no deja mandar más mensajes hasta que la persona vuelva a escribir");
+      return;
+    }
+    if (mensajes.length > caben) mensajes = [...mensajes.slice(0, caben - 1), mensajes.slice(caben - 1).join("\n\n")];
+    await escribiendoTiktok(conv.psid);
+    for (let i = 0; i < mensajes.length; i++) {
+      if (i > 0) {
+        await dormir(PAUSA_ENTRE_BURBUJAS_MS);
+        if (await asesorEscribioDesde(conv.id, inicio)) return;
+      }
+      const id = await enviarTextoTiktok(conv.psid, mensajes[i]);
+      await guardar(conversationId, mensajes[i], id, fuente(i, mensajes.length));
+    }
+  } else if (plataforma === "whatsapp") {
     const waId = waIdDePsid(conv.psid);
     const desde = numeroDePsid(conv.psid); // Responde desde el número al que escribió el cliente.
     for (let i = 0; i < r.burbujas.length; i++) {
@@ -1185,7 +1223,7 @@ export async function recuperarSinRespuesta() {
   let aPersona = 0;
   for (const f of filas) {
     if (turnos.has(f.id)) continue;
-    if (f.platform !== "whatsapp" && modo === "prueba" && !(await esCuentaDePrueba(f.id))) continue;
+    if (esMeta(f.platform) && modo === "prueba" && !(await esCuentaDePrueba(f.id))) continue;
     if (f.fallas >= MAX_INTENTOS) {
       aPersona++;
       await pasarAPersona(f.id, f.lead_id);
@@ -1277,7 +1315,7 @@ export function seguimientoQueToca(p: { ahora: number; clienteAt: number; aliAt:
 export async function seguimientosRedes(): Promise<number> {
   if (process.env.ALI_SEGUIMIENTO_ACTIVO === "false") return 0;
   const modo = modoAliRedes();
-  const plataformas = plataformasConAli().filter((p) => p !== "whatsapp");
+  const plataformas = plataformasConAli().filter(esMeta);
   if (!plataformas.length || !esHoraHabil(new Date())) return 0;
   await asegurarTablaPausas();
   await asegurarTablaSeguimientos();
@@ -1454,7 +1492,7 @@ export async function retomarPendientes() {
   let n = 0;
   for (const f of filas) {
     if (turnos.has(f.id)) continue;
-    if (f.platform !== "whatsapp" && modo === "prueba" && !(await esCuentaDePrueba(f.id))) continue;
+    if (esMeta(f.platform) && modo === "prueba" && !(await esCuentaDePrueba(f.id))) continue;
     // Antes reintentaba cada 10 minutos sin tope (y se pagaba cada vuelta).
     if (f.fallas >= MAX_INTENTOS) {
       await pasarAPersona(f.id, f.lead_id);
@@ -1479,7 +1517,23 @@ function plataformasConAli(): string[] {
   const lista: string[] = [];
   if (modoAliRedes() !== "apagada" && respuestaAutoActiva()) lista.push("instagram", "facebook");
   if (aliWhatsappActiva()) lista.push("whatsapp");
+  if (aliTiktokActiva()) lista.push("tiktok");
   return lista;
+}
+
+/* ── TikTok ───────────────────────────────────────────────────────────── */
+
+/**
+ * Un mensaje privado de TikTok recién guardado (webhook /api/webhooks/tiktok):
+ * Ali responde con la misma espera de ráfaga que en IG/FB. Nunca lanza.
+ */
+export async function atenderTiktok(conversationId: string, publicacion: string | null) {
+  try {
+    if (!aliTiktokActiva() || !process.env.IA_SECRET) return;
+    programar({ conversationId, plataforma: "tiktok", via: "dm", texto: "", publicacion, nueva: false, conTexto: true });
+  } catch (error) {
+    console.error("[ali-tiktok] Error atendiendo el mensaje:", error);
+  }
 }
 
 /* ── WhatsApp ─────────────────────────────────────────────────────────── */
@@ -1512,9 +1566,9 @@ export async function atenderWhatsapp(
  */
 export function atenderAlReactivar(conversationId: string, plataforma: string) {
   try {
-    // Solo WhatsApp: en IG/FB el modo "prueba" se revisa en otro lado y esto lo saltaría.
-    if (plataforma !== "whatsapp" || !plataformasConAli().includes("whatsapp")) return;
-    programar({ conversationId, plataforma: "whatsapp", via: "dm", texto: "", nueva: false, conTexto: true });
+    // Solo WhatsApp y TikTok: en IG/FB el modo "prueba" se revisa en otro lado y esto lo saltaría.
+    if ((plataforma !== "whatsapp" && plataforma !== "tiktok") || !plataformasConAli().includes(plataforma)) return;
+    programar({ conversationId, plataforma: plataforma as Plataforma, via: "dm", texto: "", nueva: false, conTexto: true });
   } catch (error) {
     console.error(`[ali-redes] No se pudo retomar ${conversationId} al reactivar:`, error);
   }
