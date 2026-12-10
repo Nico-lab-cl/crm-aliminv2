@@ -36,6 +36,7 @@ export function tituloDeEnlace(url: string): string {
   if (/\/agendar-visita/.test(u)) return "Agendar visita";
   if (/\/pagar\//.test(u)) return "Pagar reserva";
   if (/\/reservar/.test(u)) return "Reservar terreno";
+  if (/\/verano\//.test(u)) return "Ver la promoción";
   if (/libertad-y-alegria/.test(u)) return "Ver el proyecto";
   if (/\/brochure|\/b\//.test(u)) return "Ver la guía";
   if (/\/documentos\//.test(u)) return "Abrir documento";
