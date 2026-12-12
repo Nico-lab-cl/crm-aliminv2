@@ -106,7 +106,9 @@ export async function POST(req: Request) {
               const ref = !isEcho ? webhookEvent.message.referral || webhookEvent.referral : null;
               const anuncio: string | null = ref
                 ? ref.ads_context_data?.ad_title || ref.ad_title || (ref.source === "ADS" ? "Anuncio de Meta (clic a mensaje)" : null)
-                : null;
+                : !isEcho && adjunto?.titulo
+                  ? adjunto.titulo
+                  : null;
               const postContentAnuncio = anuncio ? JSON.stringify({ text: anuncio, url: ref?.ads_context_data?.photo_url || null }) : null;
               const r = await handleIncomingMessage(psid, texto, platform, "DIRECT", mid, anuncio ? ref?.ad_id || undefined : undefined, postContentAnuncio, undefined, senderType as "meta" | "advisor", undefined, adjunto?.url || null);
               if (!isEcho && texto === "[Audio]" && adjunto?.url && transcripcionActiva()) audios.push({ mid, url: adjunto.url });
@@ -372,17 +374,27 @@ async function yaGuardado(sourceId?: string | null) {
  * Adjuntos de un DM (audio, foto, video). Se guarda el primero como texto
  * entre corchetes y su URL de Meta, para que el asesor y Ali sepan que llegó.
  */
-function describirAdjunto(adjuntos?: Array<{ type?: string; payload?: { url?: string; sticker_id?: number | string } }>) {
+function describirAdjunto(adjuntos?: Array<{ type?: string; payload?: { url?: string; sticker_id?: number | string; title?: string } }>) {
   const a = adjuntos?.[0];
   if (!a) return null;
   // El 👍 de Messenger (y cualquier sticker) llega como imagen con sticker_id:
   // se guarda como texto, sin la imagen, para que Ali no la tenga que ver.
   if (a.payload?.sticker_id) {
     const like = ["369239263222822", "369239343222814", "369239383222810"].includes(String(a.payload.sticker_id));
-    return { texto: like ? "👍" : "[Sticker]", url: null };
+    return { texto: like ? "👍" : "[Sticker]", url: null, titulo: null };
+  }
+  // Responder a un anuncio o a una publicación en Instagram llega como un
+  // adjunto "share"/"ig_post"/"template": antes quedaba "[Adjunto]" y Ali le
+  // decía a la persona que no alcanzó a ver lo que mandó (Daniel Curiqueo,
+  // 12-12-2026). El título, si viene, se usa como el anuncio.
+  if (["share", "ig_post", "ig_reel", "reel", "template", "fallback"].includes(a.type || "")) {
+    const titulo = typeof a.payload?.title === "string" && a.payload.title.trim() ? a.payload.title.trim().slice(0, 300) : null;
+    return { texto: "[Publicación compartida]", url: null, titulo };
   }
   const textos: Record<string, string> = { audio: "[Audio]", image: "[Imagen]", video: "[Video]", file: "[Archivo]" };
-  return { texto: textos[a.type || ""] || "[Adjunto]", url: a.payload?.url || null };
+  // Para saber qué otros tipos manda Meta y no se describen.
+  if (!textos[a.type || ""]) console.warn(`[DIRECT] Adjunto sin describir: ${JSON.stringify(a).slice(0, 500)}`);
+  return { texto: textos[a.type || ""] || "[Adjunto]", url: a.payload?.url || null, titulo: null };
 }
 
 function textoDe(postContent?: string | null) {
