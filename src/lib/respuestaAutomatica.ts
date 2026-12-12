@@ -236,32 +236,46 @@ export function plantilla(
     }
   }
 
-  // Sin Ali (la conversación la sigue un asesor): el brochure con su enlace, como antes.
+  // Sin Ali (la conversación la sigue un asesor). Los enlaces van SIEMPRE como
+  // botón, nunca pegados en el texto (Nicolás, 12-12-2026: Ismael Donoso
+  // recibió "Pincha aquí… aliminspa.cl/b/…" en Messenger; en redes no se
+  // mandan links, todo por botones).
   const cierre = "¿Tienes alguna duda? Escríbenos por aquí mismo y un asesor te responde 😊";
   switch (categoria) {
     case "lomas":
       return {
-        texto: `${hola} Qué bueno que te interesó Lomas del Mar 🌲\nSon terrenos de 200 y 390 m² en El Tabo, cerca de la playa.\n\nPincha aquí para ver toda la información 👇\n${l("/brochure/lomas-del-mar")}\n\n${cierre}`,
+        texto: `${hola} Qué bueno que te interesó Lomas del Mar 🌲\nSon terrenos de 200 y 390 m² en El Tabo, cerca de la playa.\n\nToca el botón para ver toda la información 👇\n\n${cierre}`,
         imagen: `${SITIO}/brochures/lomas-del-mar/portada.jpg`,
         publica,
+        enlaces: [{ titulo: "Ver información", url: l("/brochure/lomas-del-mar") }],
       };
     case "arena":
       return {
-        texto: `${hola} Qué bueno que te interesó Arena y Sol ☀️\nSon terrenos de 200 m² en El Tabo, cerca de la playa.\n\nPincha aquí para ver toda la información 👇\n${l("/brochure/arena-y-sol")}\n\n${cierre}`,
+        texto: `${hola} Qué bueno que te interesó Arena y Sol ☀️\nSon terrenos de 200 m² en El Tabo, cerca de la playa.\n\nToca el botón para ver toda la información 👇\n\n${cierre}`,
         imagen: `${SITIO}/brochures/arena-y-sol/portada.jpg`,
         publica,
+        enlaces: [{ titulo: "Ver información", url: l("/brochure/arena-y-sol") }],
       };
     case "general":
       return {
-        texto: `${hola} Gracias por escribirnos.\nTenemos terrenos en El Tabo, cerca de la playa, en dos proyectos:\n\n🌲 Lomas del Mar (200 y 390 m²)\nPincha aquí para ver toda la información 👇\n${l("/brochure/lomas-del-mar")}\n\n☀️ Arena y Sol (200 m²)\nPincha aquí para ver toda la información 👇\n${l("/brochure/arena-y-sol")}\n\n${cierre}`,
+        texto: `${hola} Gracias por escribirnos.\nTenemos terrenos en El Tabo, cerca de la playa, en dos proyectos:\n🌲 Lomas del Mar (200 y 390 m²)\n☀️ Arena y Sol (200 m²)\n\nToca el botón del que quieras ver la información 👇\n\n${cierre}`,
         imagen: null,
         publica,
+        enlaces: [
+          { titulo: "Lomas del Mar", url: l("/brochure/lomas-del-mar") },
+          { titulo: "Arena y Sol", url: l("/brochure/arena-y-sol") },
+        ],
       };
     case "visita":
       return {
-        texto: `${hola} ¡Claro que puedes venir a conocer los terrenos!\n\n📅 Pincha aquí para elegir el día de tu visita 👇\n${l("/agendar-visita")}\n\nSi quieres ver la información antes:\n🌲 Lomas del Mar 👉 ${l("/brochure/lomas-del-mar")}\n☀️ Arena y Sol 👉 ${l("/brochure/arena-y-sol")}\n\nUn asesor te escribe por aquí para coordinar 😊`,
+        texto: `${hola} ¡Claro que puedes venir a conocer los terrenos! 📅\nElige el día de tu visita en el botón de abajo. Si quieres ver la información antes, también está en los botones.\n\nUn asesor te escribe por aquí para coordinar 😊`,
         imagen: null,
         publica,
+        enlaces: [
+          { titulo: "Agendar visita", url: l("/agendar-visita") },
+          { titulo: "Lomas del Mar", url: l("/brochure/lomas-del-mar") },
+          { titulo: "Arena y Sol", url: l("/brochure/arena-y-sol") },
+        ],
       };
     default:
       return null;
@@ -357,7 +371,9 @@ export async function enviarPlantilla(
       console.error("[auto] Meta rechazó la respuesta rápida, va solo el texto:", error);
     }
   }
-  const texto = [p.texto, ...enlaces.map((e) => `${e.titulo} 👉 ${e.url}`)].join("\n\n");
+  // Sin el botón, el mensaje va igual pero sin el enlace: en redes no se pegan links
+  // en el texto (Nicolás, 12-12-2026). "Toca el botón" se cambia para que no quede colgando.
+  const texto = enlaces.length ? p.texto.replace(/Toca el botón[^\n]*\n?/g, "").replace(/\n{3,}/g, "\n\n").trim() : p.texto;
   return { res: await graph("/me/messages", { ...destino, message: { text: texto } }), forma: "texto" };
 }
 
