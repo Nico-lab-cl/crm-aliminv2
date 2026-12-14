@@ -61,6 +61,11 @@ export default function ChatDetailPage({ params }: { params: { id: string } }) {
 
   const inputArchivo = useRef<HTMLInputElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
+  // El polling trae los mensajes cada 5 s. Solo se baja al final si el asesor
+  // ya estaba abajo (o recién abre el chat, o acaba de enviar): antes lo
+  // devolvía al final cada vez que subía a leer (Bárbara, 14-12-2026).
+  const pegadoAbajo = useRef(true);
+  const forzarBajada = useRef(true);
   const router = useRouter();
 
   useEffect(() => {
@@ -71,10 +76,20 @@ export default function ChatDetailPage({ params }: { params: { id: string } }) {
   }, [params.id, sinAcceso]);
 
   useEffect(() => {
-    if (scrollRef.current) {
-      scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
+    const caja = scrollRef.current;
+    if (!caja || messages.length === 0) return;
+    if (forzarBajada.current || pegadoAbajo.current) {
+      caja.scrollTop = caja.scrollHeight;
+      forzarBajada.current = false;
+      pegadoAbajo.current = true;
     }
   }, [messages]);
+
+  const alScrollear = () => {
+    const caja = scrollRef.current;
+    if (!caja) return;
+    pegadoAbajo.current = caja.scrollHeight - caja.scrollTop - caja.clientHeight < 80;
+  };
 
   // Si el asesor sale de la pantalla con el micrófono abierto, hay que soltarlo:
   // el indicador de grabación quedaría encendido en el teléfono.
@@ -127,7 +142,11 @@ export default function ChatDetailPage({ params }: { params: { id: string } }) {
       }
       const data = await res.json();
       setConversation(data);
-      setMessages(data.messages || []);
+      // Sin mensajes nuevos no se toca la lista: evita repintar y mover la vista.
+      setMessages((previos) => {
+        const nuevos = data.messages || [];
+        return JSON.stringify(previos) === JSON.stringify(nuevos) ? previos : nuevos;
+      });
     } catch (error) {
       console.error("Error loading chat", error);
     }
@@ -158,6 +177,7 @@ export default function ChatDetailPage({ params }: { params: { id: string } }) {
 
       if (res.ok) {
         setInputText("");
+        forzarBajada.current = true;
         fetchChat();
       } else {
         // El servidor explica el rechazo de Meta en palabras del asesor
@@ -195,6 +215,7 @@ export default function ChatDetailPage({ params }: { params: { id: string } }) {
 
       if (res.ok) {
         setInputText("");
+        forzarBajada.current = true;
         fetchChat();
       } else {
         setError(datos.error || "No se pudo enviar el archivo.");
@@ -393,6 +414,7 @@ export default function ChatDetailPage({ params }: { params: { id: string } }) {
       {/* Messages List */}
       <div
         ref={scrollRef}
+        onScroll={alScrollear}
         className="flex-1 overflow-y-auto p-4 flex flex-col gap-4 bg-[url('https://www.transparenttextures.com/patterns/cubes.png')] bg-opacity-5"
       >
         {messages.map((msg, i) => {

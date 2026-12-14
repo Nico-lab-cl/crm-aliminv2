@@ -84,6 +84,11 @@ export function filtroBandeja(usuario: { id: string; role?: string | null }): Pr
         OR: [
           { lead: { is: { assignedToId: usuario.id } } },
           { lead: { is: { assignedToId: null } } },
+          // Lead que Ali tiene a nombre de Nicolás mientras lo atiende: para la
+          // rueda está "sin asignar" (así lo anuncia el grupo de WhatsApp) y el
+          // primero que responde se lo queda. Antes los asesores no lo veían
+          // en la bandeja (Bárbara, 14-12-2026).
+          { lead: { is: { assignedToId: DUENO_MIENTRAS_ALI } } },
           // Ali puede derivar en redes antes de que la persona dé sus datos.
           { leadId: null },
         ],
@@ -160,7 +165,8 @@ export async function conversacionDelVisitante(conversationId: string, sessionId
 /**
  * Regla de "el primero que responde se queda el lead".
  *
- * Solo vale para el lead sin dueño. Si ya tiene asesor, sigue siendo suyo
+ * Solo vale para el lead sin dueño (o que Ali tiene a nombre de Nicolás
+ * mientras lo atiende, DUENO_MIENTRAS_ALI). Si ya tiene asesor, sigue siendo suyo
  * aunque Ali haya pedido una persona: la derivación se le avisa a él (ver
  * avisarDerivacion) y los demás asesores ni ven ese chat en la bandeja.
  */
@@ -168,14 +174,13 @@ export async function asignarAlQueResponde(
   conversation: { id: string; leadId: string | null; lead?: { assignedToId: string | null } | null },
   advisorId: string
 ) {
-  if (!conversation.leadId) return;
+  if (!conversation.leadId || advisorId === DUENO_MIENTRAS_ALI) return;
 
-  if (!conversation.lead?.assignedToId) {
-    await prisma.lead.update({
-      where: { id: conversation.leadId },
-      data: { assignedToId: advisorId },
-    });
-  }
+  // Condicionado en la base: si dos asesores responden a la vez, se lo queda uno solo.
+  await prisma.lead.updateMany({
+    where: { id: conversation.leadId, OR: [{ assignedToId: null }, { assignedToId: DUENO_MIENTRAS_ALI }] },
+    data: { assignedToId: advisorId },
+  });
 }
 
 /**
