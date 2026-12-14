@@ -359,6 +359,20 @@ function inicioDeSesion(conversacion: MensajeBase[]) {
 }
 
 /** Mensajes del CRM → conversación para Ali (sin notas internas ni respuestas públicas). */
+/**
+ * Nombre con que la persona se presentó en este chat cuando el lead que ya
+ * estaba en el CRM tiene otro (Patricio y Nicolás, 14-12-2026: Jaime quedó
+ * vinculado a un lead "James" por su correo y Ali le dijo James). Sale de la
+ * nota que deja procesarContacto; si no hay nota, vale el de la ficha.
+ */
+const normalizarNombre = (n: string) => n.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().trim();
+const PREFIJO_NOMBRE_CHAT = "👤 En este chat se presentó como ";
+function nombreParaAli(recientes: { text: string; sourceType: string | null }[], nombreFicha: string | null) {
+  const nota = [...recientes].reverse().find((m) => m.sourceType === EVENTO_SOURCE && m.text.startsWith(PREFIJO_NOMBRE_CHAT));
+  const delChat = nota?.text.slice(PREFIJO_NOMBRE_CHAT.length).split(";")[0].trim();
+  return delChat || nombreFicha;
+}
+
 function mensajesParaAli(conversacion: MensajeBase[]): MensajeIA[] {
   return conversacion.slice(-40).flatMap((m): MensajeIA[] => {
     if (m.senderType === "meta") {
@@ -400,7 +414,7 @@ export async function sesionDelChat(conversationId: string) {
   const sesion = conversacion.slice(inicio);
   const anuncio = [...sesion].reverse().find((m) => m.senderType === "meta" && m.sourceType === "DIRECT" && anuncioDe(m.postContent))?.postContent ?? null;
   const memoria = await memoriaDelLead(conv.id, conversacion.slice(0, inicio)).catch(() => null);
-  return { conv, conversacion, sesion, mensajes: mensajesParaAli(sesion), publicacion: anuncioDe(anuncio), memoria };
+  return { conv, recientes, conversacion, sesion, mensajes: mensajesParaAli(sesion), publicacion: anuncioDe(anuncio), memoria };
 }
 
 async function responder(a: AvisoMeta) {
@@ -512,7 +526,7 @@ async function responder(a: AvisoMeta) {
       publicacion,
       // En WhatsApp el teléfono es el número desde el que escribe.
       cliente: {
-        nombre: nombreLead || (plataforma === "whatsapp" ? conv.metaName : null) || null,
+        nombre: nombreParaAli(recientes, nombreLead) || (plataforma === "whatsapp" ? conv.metaName : null) || null,
         telefono: lead?.phone || (plataforma === "whatsapp" ? `+${waIdDePsid(conv.psid)}` : null),
         email: lead?.email || null,
       },
@@ -539,6 +553,20 @@ async function responder(a: AvisoMeta) {
     return;
   }
   if (await asesorEscribioDesde(conv.id, inicio)) return;
+  // La persona escribió de nuevo mientras Ali pensaba (por ejemplo, mandó su
+  // teléfono y correo justo después de elegir la hora): esta respuesta ya no
+  // sirve y volvería a pedirle lo que acaba de dar (Cristian y Miguel,
+  // 13-12-2026). No se manda: el turno pendiente responde con todo junto.
+  // "[Publicación compartida]" sola no cuenta: llega pegada a otros mensajes.
+  const llegoOtro = await prisma.message.findFirst({
+    where: { conversationId: conv.id, senderType: "meta", createdAt: { gt: ultimo.createdAt }, NOT: { text: "[Publicación compartida]" } },
+    select: { id: true },
+  });
+  if (llegoOtro) {
+    console.log(`[ali-redes] ${conv.id}: llegó otro mensaje mientras Ali respondía; responde el turno siguiente.`);
+    programar(a);
+    return;
+  }
   // La pausaron mientras Ali pensaba la respuesta.
   if (await aliPausada(conv.id)) return;
 
@@ -972,6 +1000,18 @@ export async function procesarContacto(
       }
       const nuevos = Object.keys(datos).filter((k) => !(corregido && k === "email"));
       const vincular = conv.leadId !== lead.id;
+      // La ficha ya tenía otro nombre (otra persona con el mismo correo o
+      // teléfono, o un apodo): Ali sigue usando el que la persona dio aquí.
+      const otroNombre =
+        !!nombrePila && !!lead.firstName && normalizarNombre(lead.firstName) !== normalizarNombre(nombrePila);
+      if (otroNombre) {
+        const yaAnotado = await prisma.message.findFirst({
+          where: { conversationId: conv.id, sourceType: EVENTO_SOURCE, text: { startsWith: `${PREFIJO_NOMBRE_CHAT}${nombre}` } },
+          select: { id: true },
+        });
+        if (!yaAnotado)
+          await anotar(conv.id, `${PREFIJO_NOMBRE_CHAT}${nombre}; en la ficha figura como ${[lead.firstName, lead.lastName].filter(Boolean).join(" ")}.`);
+      }
       if (!nuevos.length && !vincular && !corregido) return;
 
       await prisma.lead.update({
@@ -1400,7 +1440,7 @@ async function hacerSeguimiento(conversationId: string, numero: 1 | 2, horas: nu
   if (!ultimo || ultimo.senderType !== ALI_SENDER || s.conversacion.some((m) => m.senderType === "meta" && m.createdAt > clienteAt)) return "cambió";
 
   const lead = s.conv.lead;
-  const nombre = [lead?.firstName, lead?.lastName].filter(Boolean).join(" ") || null;
+  const nombre = nombreParaAli(s.recientes, [lead?.firstName, lead?.lastName].filter(Boolean).join(" ") || null);
   const correoEnviado = lead?.id ? await aliLeEscribioPorCorreo(lead.id) : false;
   const inicio = new Date();
   const r = await pedirAlSitio({
