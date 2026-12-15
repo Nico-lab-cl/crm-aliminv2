@@ -9,6 +9,7 @@ import { oficinaDice } from "./oficina";
 import { carpetaDeGuia, documentoParaCliente } from "./carpetasDrive";
 import { aliWhatsappActiva, enviarArchivoWhatsapp, enviarTextoWhatsapp, marcarLeidoWhatsapp, numeroDePsid, waIdDePsid } from "./whatsapp";
 import { MAX_MENSAJES_TIKTOK, VENTANA_TIKTOK_MS, aliTiktokActiva, enviarTextoTiktok, escribiendoTiktok } from "./tiktok";
+import { enlaceWhatsappAsesor, type BotonWhatsapp } from "./whatsappAsesor";
 import { aliPausada, asegurarTablaPausas, pausarSiCorresponde, usaPausaHastaReactivar } from "./pausaAli";
 import {
   AUTO_SOURCE,
@@ -30,8 +31,13 @@ import {
  * Un enlace suelto en el chat se ve sospechoso: en Instagram y Facebook cada
  * enlace que escribe Ali sale como botón bajo su texto. Misma lógica que
  * src/lib/ali/enlaces.ts del sitio (chat web y /probar-ali). */
+const NOMBRE_ASESOR_WA: Record<string, string> = { marcela: "Marcela", orlando: "Orlando", barbara: "Bárbara" };
+
 export function tituloDeEnlace(url: string): string {
   const u = url.toLowerCase();
+  // Botón de WhatsApp del asesor (whatsappAsesor.ts): aliminspa.cl/wa/marcela?…
+  const wa = u.match(/\/wa\/(marcela|orlando|barbara)\b/);
+  if (wa) return `WhatsApp con ${NOMBRE_ASESOR_WA[wa[1]]}`;
   if (/google\.[a-z.]+\/maps|maps\.app\.goo\.gl|goo\.gl\/maps/.test(u)) return "Ver en Google Maps";
   if (/\/agendar-visita/.test(u)) return "Agendar visita";
   if (/\/pagar\//.test(u)) return "Pagar reserva";
@@ -277,6 +283,8 @@ interface RespuestaSitio {
   publica: string | null;
   /** Planos, brochures y ebooks que Ali eligió mandar después de sus mensajes. */
   documentos: DocumentoAli[];
+  /** Burbuja donde Ali ofrece un asesor: lleva el botón de WhatsApp del asesor (whatsappAsesor.ts). */
+  ofertaAsesor: number | null;
 }
 
 type DocumentoAli = { nombre: string; tipo: "pdf" | "imagen"; url: string };
@@ -571,6 +579,23 @@ async function responder(a: AvisoMeta) {
   if (await aliPausada(conv.id)) return;
 
   let conversationId = conv.id;
+  // Botón de WhatsApp del asesor (Nicolás, 14-12-2026): solo en los DM de
+  // Instagram y Facebook (un comentario va en un solo mensaje sin botones).
+  let botonAsesor: BotonWhatsapp | null = null;
+  const conOferta = r.ofertaAsesor;
+  if ((plataforma === "instagram" || plataforma === "facebook") && !viaComentario && conOferta !== null && r.burbujas[conOferta]) {
+    botonAsesor = await enlaceWhatsappAsesor({
+      conversationId: conv.id,
+      canal: RED[plataforma],
+      motivo: r.derivacion?.motivo || "Ali no tenía un dato y le ofreció un asesor",
+    });
+    if (botonAsesor) {
+      // Meta acepta 3 botones por mensaje: si ya hay 3 enlaces, el de WhatsApp va primero.
+      const b = r.burbujas[conOferta];
+      const enlaces = (b.match(/https?:\/\/[^\s<>"]+/g) || []).length;
+      r.burbujas[conOferta] = enlaces >= 3 ? `${botonAsesor.url}\n${b}` : `${b}\n${botonAsesor.url}`;
+    }
+  }
   const fuente = (i: number, total: number) => (r.derivacion && i === total - 1 ? HANDOFF_SOURCE : "DIRECT");
 
   if (plataforma === "tiktok") {
@@ -733,8 +758,9 @@ async function responder(a: AvisoMeta) {
     // En los chats con "pausa hasta reactivar", derivar deja a Ali en pausa.
     await pausarSiCorresponde(conversationId, "Ali", "derivó a un asesor");
     const pasado = leadId ? await pasarAlAsesor(leadId, `pidió un asesor: ${r.derivacion.motivo}`, r.derivacion.resumen) : false;
-    // Sin lead de Ali (todavía no da sus datos, o ya era de un asesor): aviso de siempre.
-    if (!pasado) await derivar(conversationId, plataforma, r.derivacion);
+    // Sin lead de Ali (todavía no da sus datos, o ya era de un asesor): aviso
+    // de siempre, salvo que el botón de WhatsApp ya le haya avisado al asesor.
+    if (!pasado && !botonAsesor?.avisado) await derivar(conversationId, plataforma, r.derivacion);
   }
   // Dio su correo en Instagram o Facebook: Ali le escribe por correo con la
   // información (correoSaliente.ts, Nicolás 01-12-2026), 5 minutos después
@@ -772,6 +798,7 @@ async function pedirAlSitio(cuerpo: unknown): Promise<RespuestaSitio> {
     visitaCancelada: d.visitaCancelada ?? null,
     publica: typeof d.publica === "string" && d.publica.trim() ? d.publica.trim().slice(0, 1500) : null,
     documentos: documentosValidos(d.documentos, base),
+    ofertaAsesor: typeof d.ofertaAsesor === "number" && Number.isInteger(d.ofertaAsesor) ? d.ofertaAsesor : null,
   };
 }
 

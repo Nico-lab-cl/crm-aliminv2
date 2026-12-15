@@ -12,6 +12,7 @@ import {
 } from "@/lib/ali";
 import { memoriaDelLead } from "@/lib/memoriaLead";
 import { agenteParaLead } from "@/lib/agenteIA";
+import { enlaceWhatsappAsesor } from "@/lib/whatsappAsesor";
 
 export const dynamic = "force-dynamic";
 
@@ -98,6 +99,7 @@ export async function POST(req: Request) {
           resumen: String(body.derivacion.resumen || "").trim().slice(0, 600),
         }
       : null;
+  const ofertaAsesor = body.ofertaAsesor === true;
 
   if (!conversationId || !sessionId) {
     return NextResponse.json({ error: "Faltan datos de la conversación" }, { status: 400 });
@@ -124,10 +126,20 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: "Un asesor ya tomó la conversación" }, { status: 409 });
     }
 
+    // Ali ofrece un asesor: el mensaje lleva el botón de WhatsApp del asesor
+    // de la rueda (lib/whatsappAsesor.ts, 14-12-2026). El sitio lo dibuja como botón.
+    const boton = ofertaAsesor
+      ? await enlaceWhatsappAsesor({
+          conversationId: conversation.id,
+          canal: "Chat web",
+          motivo: derivacion?.motivo || "Ali no tenía un dato y le ofreció un asesor",
+        })
+      : null;
+
     const message = await prisma.message.create({
       data: {
         conversationId: conversation.id,
-        text,
+        text: boton ? `${text}\n${boton.url}` : text,
         senderType: ALI_SENDER,
         sourceType: derivacion ? HANDOFF_SOURCE : "DIRECT",
       },
@@ -140,7 +152,8 @@ export async function POST(req: Request) {
       data: { updatedAt: new Date() },
     });
 
-    if (derivacion) {
+    // Si el botón ya avisó al asesor (push y grupo), la derivación no avisa de nuevo.
+    if (derivacion && !boton?.avisado) {
       const lead = conversation.lead;
       const nombre =
         [lead?.firstName, lead?.lastName].filter(Boolean).join(" ") ||
