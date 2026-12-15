@@ -46,6 +46,7 @@ export function tituloDeEnlace(url: string): string {
   if (/libertad-y-alegria/.test(u)) return "Ver el proyecto";
   if (/\/brochure|\/b\//.test(u)) return "Ver la guía";
   if (/\/documentos\//.test(u)) return "Abrir documento";
+  if (/drive\.google\.com\/drive\/folders/.test(u)) return "Ver fotos y videos";
   return "Abrir enlace";
 }
 
