@@ -7,7 +7,7 @@ import { memoriaDelLead } from "./memoriaLead";
 import { agenteParaLead } from "./agenteIA";
 import { oficinaDice } from "./oficina";
 import { carpetaDeGuia, documentoParaCliente } from "./carpetasDrive";
-import { aliWhatsappActiva, enviarArchivoWhatsapp, enviarTextoWhatsapp, marcarLeidoWhatsapp, numeroDePsid, waIdDePsid } from "./whatsapp";
+import { aliWhatsappActiva, enviarArchivoWhatsapp, enviarBotonWhatsapp, enviarTextoWhatsapp, marcarLeidoWhatsapp, numeroDePsid, waIdDePsid } from "./whatsapp";
 import { MAX_MENSAJES_TIKTOK, VENTANA_TIKTOK_MS, aliTiktokActiva, enviarTextoTiktok, escribiendoTiktok } from "./tiktok";
 import { enlaceWhatsappAsesor, type BotonWhatsapp } from "./whatsappAsesor";
 import { aliPausada, asegurarTablaPausas, pausarSiCorresponde, usaPausaHastaReactivar } from "./pausaAli";
@@ -72,6 +72,25 @@ export function separarEnlaces(texto: string): { texto: string; enlaces: { titul
     }
   }
   return { texto: limpio, enlaces };
+}
+
+/**
+ * Manda una burbuja de Ali por WhatsApp: los enlaces van como botón, nunca como
+ * texto (Nicolás, 15-12-2026). WhatsApp acepta un botón por mensaje: el primer
+ * enlace va con el texto y, si hubiera más, cada uno en su propio mensaje. Si
+ * WhatsApp rechaza el botón, cae al texto con el enlace para no perder la respuesta.
+ */
+async function enviarBurbujaWhatsapp(waId: string, texto: string, desde: string | null): Promise<string | null> {
+  const { texto: limpio, enlaces } = separarEnlaces(texto);
+  if (!enlaces.length || !limpio) return enviarTextoWhatsapp(waId, texto, desde);
+  try {
+    const id = await enviarBotonWhatsapp(waId, limpio, enlaces[0], desde);
+    for (const e of enlaces.slice(1)) await enviarBotonWhatsapp(waId, e.titulo, e, desde);
+    return id;
+  } catch (err) {
+    console.error("[aliRedes] WhatsApp no aceptó el botón, va como texto:", err);
+    return enviarTextoWhatsapp(waId, texto, desde);
+  }
 }
 
 /** Manda una burbuja de Ali por Messenger/Instagram: si trae enlaces, como botón. */
@@ -640,7 +659,7 @@ async function responder(a: AvisoMeta) {
         await dormir(PAUSA_ENTRE_BURBUJAS_MS);
         if (await asesorEscribioDesde(conv.id, inicio)) return;
       }
-      const id = await enviarTextoWhatsapp(waId, r.burbujas[i], desde);
+      const id = await enviarBurbujaWhatsapp(waId, r.burbujas[i], desde);
       await guardar(conversationId, r.burbujas[i], id, fuente(i, r.burbujas.length));
     }
     await enviarDocumentos(conversationId, r.documentos, (d) => enviarArchivoWhatsapp(waId, d, desde));

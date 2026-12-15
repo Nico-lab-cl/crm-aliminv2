@@ -91,6 +91,34 @@ export async function enviarTextoWhatsapp(waId: string, texto: string, desde?: s
   return d.messages?.[0]?.id ?? null;
 }
 
+/**
+ * Manda un texto con un botón que abre un enlace (mensaje interactivo
+ * "cta_url"): Ali nunca manda enlaces sueltos por chat, solo como botón
+ * (Nicolás, 15-12-2026). WhatsApp acepta un botón por mensaje, con un título de
+ * hasta 20 caracteres. Devuelve el wamid.
+ */
+export async function enviarBotonWhatsapp(
+  waId: string,
+  texto: string,
+  boton: { titulo: string; url: string },
+  desde?: string | null
+): Promise<string | null> {
+  const d = await llamar(
+    {
+      recipient_type: "individual",
+      to: waId.replace(/\D/g, ""),
+      type: "interactive",
+      interactive: {
+        type: "cta_url",
+        body: { text: texto.slice(0, 1024) },
+        action: { name: "cta_url", parameters: { display_text: boton.titulo.slice(0, 20), url: boton.url } },
+      },
+    },
+    desde
+  );
+  return d.messages?.[0]?.id ?? null;
+}
+
 /** Manda una imagen o un PDF por URL pública (planos, brochures). Devuelve el wamid. */
 export async function enviarArchivoWhatsapp(
   waId: string,
