@@ -10,6 +10,7 @@ import {
 } from "lucide-react";
 import HistorialLead from "@/components/pipeline/HistorialLead";
 import VisitaResultado from "@/components/pipeline/VisitaResultado";
+import VisitaAgendada from "@/components/pipeline/VisitaAgendada";
 import { getAdVideoUrl } from "@/lib/adVideos";
 import { getAdImages } from "@/lib/adImages";
 import { useRouter } from "next/navigation";
@@ -38,6 +39,8 @@ interface Lead {
   contactedBy?: { name: string } | null;
   proximaAccion?: string | null;
   proximaAccionAt?: string | null;
+  visitDate?: string | null;
+  visitProject?: string | null;
 }
 
 interface UserOption {
@@ -71,6 +74,13 @@ export default function LeadDetailPage({ params }: { params: { id: string } }) {
   const [isVideoModalOpen, setIsVideoModalOpen] = useState(false);
   const [isImagesModalOpen, setIsImagesModalOpen] = useState(false);
   const [reservationCount, setReservationCount] = useState(0);
+  // El historial se vuelve a cargar cuando cambia la visita (reprogramar o cancelar).
+  const [historialKey, setHistorialKey] = useState(0);
+  // ?reprogramar=1 (desde la pantalla vieja de visita o un push) abre la hoja al entrar.
+  const [abrirReprogramar, setAbrirReprogramar] = useState(false);
+  useEffect(() => {
+    setAbrirReprogramar(new URLSearchParams(window.location.search).get("reprogramar") === "1");
+  }, []);
 
   const isAdmin = (session?.user as any)?.role === "ADMIN";
   const videoUrl = getAdVideoUrl(lead?.adName, lead?.adId, lead?.formId);
@@ -376,8 +386,19 @@ export default function LeadDetailPage({ params }: { params: { id: string } }) {
         />
       </div>
 
+      {/* Visita agendada: reprogramar o cancelar con la agenda del equipo (components/pipeline/VisitaAgendada.tsx) */}
+      <VisitaAgendada
+        lead={{ id: lead.id, visitDate: lead.visitDate, visitProject: lead.visitProject }}
+        puedeEditar={isAdmin || (!!lead.assignedToId && lead.assignedToId === (session?.user as any)?.id)}
+        abrirAlInicio={abrirReprogramar}
+        onCambio={(cambios) => {
+          setLead((actual) => (actual ? { ...actual, ...cambios } : actual));
+          setHistorialKey((k) => k + 1);
+        }}
+      />
+
       {/* ¿Llegó a la visita? Aparece cuando ya pasó la hora (lib/visitaRealizada.ts) */}
-      <VisitaResultado leadId={lead.id} />
+      <VisitaResultado key={`vr-${historialKey}`} leadId={lead.id} />
 
       {/* Marca de contacto: es lo que apaga los recordatorios de seguimiento */}
       <div className="px-4 mb-6">
@@ -443,6 +464,7 @@ export default function LeadDetailPage({ params }: { params: { id: string } }) {
 
       {/* Pipeline: próxima acción, contactos y cambios de etapa */}
       <HistorialLead
+        key={historialKey}
         lead={{
           id: lead.id,
           nombre: `${lead.firstName || ""} ${lead.lastName || ""}`.trim() || "Sin nombre",
@@ -632,6 +654,8 @@ export default function LeadDetailPage({ params }: { params: { id: string } }) {
            )}
          </button>
 
+         {/* Con una visita futura, se cambia desde la tarjeta "Visita agendada". */}
+         {!(lead.visitDate && new Date(lead.visitDate).getTime() > Date.now()) && (
          <button 
            onClick={() => router.push(`/dashboard/leads/${lead.id}/visit`)}
            className="w-full bg-primary text-white py-5 rounded-2xl font-black text-sm uppercase tracking-widest shadow-xl shadow-primary/20 active:scale-[0.98] transition-all flex items-center justify-center gap-3"
@@ -639,6 +663,7 @@ export default function LeadDetailPage({ params }: { params: { id: string } }) {
            <MapIcon size={20} />
            Registrar Visita al Terreno
          </button>
+         )}
 
          <button 
            onClick={() => router.push(`/dashboard/leads/${lead.id}/signing`)}

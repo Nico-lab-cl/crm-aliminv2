@@ -36,24 +36,15 @@ export default function VisitRegistrationPage({ params }: { params: { id: string
     fetch(`/api/leads/${params.id}`)
       .then(res => res.json())
       .then(data => {
-        if (data.visitDate) {
+        // Ya tiene visita: se reprograma desde la ficha, con la agenda del
+        // equipo a la vista (visitaAsesor.ts, 15-12-2026).
+        if (data.visitDate && data.visitProject && new Date(data.visitDate).getTime() > Date.now()) {
           setIsRescheduling(true);
-          // Set Project
-          const project = PROJECTS.find(p => p.name === data.visitProject);
-          if (project) setSelectedProject(project.id);
-          
-          // Set Lote/Etapa
-          setLote(data.lote || "");
-          setEtapa(data.etapa || "");
-
-          // Set Date/Time
-          const d = new Date(data.visitDate);
-          setVisitDate(d.toISOString().split('T')[0]);
-          setVisitTime(d.toTimeString().split(' ')[0].substring(0, 5));
+          router.replace(`/dashboard/leads/${params.id}?reprogramar=1`);
         }
       })
       .catch(err => console.error("Error fetching lead for rescheduling:", err));
-  }, [params.id]);
+  }, [params.id, router]);
 
   const canProceedStep1 = selectedProject !== "";
   const canProceedStep2 = lote.trim() !== "" && etapa.trim() !== "";
@@ -63,7 +54,6 @@ export default function VisitRegistrationPage({ params }: { params: { id: string
     setLoading(true);
     try {
       const projectName = PROJECTS.find(p => p.id === selectedProject)?.name || selectedProject;
-      const dateTime = new Date(`${visitDate}T${visitTime}`);
 
       const res = await fetch(`/api/leads/${params.id}/visit`, {
         method: "POST",
@@ -72,7 +62,8 @@ export default function VisitRegistrationPage({ params }: { params: { id: string
           visitProject: projectName,
           lote,
           etapa,
-          visitDate: dateTime.toISOString(),
+          // Hora de Chile sin zona: el servidor la convierte (instanteEnChile).
+          visitDate: `${visitDate}T${visitTime}`,
         }),
       });
       if (res.ok) {

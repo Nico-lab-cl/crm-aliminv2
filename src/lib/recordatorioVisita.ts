@@ -38,7 +38,7 @@ const RECIEN_AGENDADA_MS = 3 * HORA;
 const CORREO = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
 const TZ = "America/Santiago";
 
-const MAPAS: Record<string, string> = {
+export const MAPAS: Record<string, string> = {
   "Lomas del Mar": "https://www.google.com/maps/search/?api=1&query=-33.4617574%2C-71.6181184",
   "Arena y Sol": "https://www.google.com/maps/search/?api=1&query=-33.4347434%2C-71.6290669",
 };
@@ -72,11 +72,11 @@ export function cuandoEs(visita: Date, ahora: Date) {
   return `el ${fecha}`;
 }
 
-const horaTexto = (d: Date) => d.toLocaleTimeString("es-CL", { timeZone: TZ, hour: "2-digit", minute: "2-digit", hour12: false });
-const claveVisita = (d: Date) =>
+export const horaTexto = (d: Date) => d.toLocaleTimeString("es-CL", { timeZone: TZ, hour: "2-digit", minute: "2-digit", hour12: false });
+export const claveVisita = (d: Date) =>
   `visita del ${d.toLocaleString("es-CL", { timeZone: TZ, day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit", hour12: false })}`;
 
-function nombrePila(nombre: string | null | undefined) {
+export function nombrePila(nombre: string | null | undefined) {
   const n = (nombre || "").trim().split(/\s+/)[0] || "";
   return n ? n.charAt(0).toUpperCase() + n.slice(1).toLowerCase() : "";
 }
@@ -110,7 +110,7 @@ export function textos(m: Momento, p: { nombre: string; proyecto: string; cuando
   };
 }
 
-async function enviarCorreo(para: string, nombre: string, asunto: string, cuerpo: string) {
+export async function enviarCorreo(para: string, nombre: string, asunto: string, cuerpo: string) {
   const limite = `alimin_${Date.now().toString(36)}`;
   const destino = nombre ? `${palabra(nombre.replace(/[<>"]/g, ""))} <${para}>` : para;
   const mime = [
@@ -137,7 +137,7 @@ async function enviarCorreo(para: string, nombre: string, asunto: string, cuerpo
 }
 
 /** El chat de la persona donde todavía se le puede escribir (escribió en las últimas 23 h). */
-async function chatAbierto(leadId: string) {
+export async function chatAbierto(leadId: string) {
   const filas = await prisma.$queryRaw<{ id: string; psid: string; platform: string }[]>`
     SELECT c.id, c.psid, c.platform
       FROM "Conversation" c
@@ -150,9 +150,9 @@ async function chatAbierto(leadId: string) {
   return filas[0] || null;
 }
 
-const RED: Record<string, string> = { instagram: "Instagram", facebook: "Facebook", whatsapp: "WhatsApp" };
+export const RED: Record<string, string> = { instagram: "Instagram", facebook: "Facebook", whatsapp: "WhatsApp" };
 
-async function enviarChat(chat: { id: string; psid: string; platform: string }, texto: string) {
+export async function enviarChat(chat: { id: string; psid: string; platform: string }, texto: string) {
   if (chat.platform === "whatsapp") {
     const id = await enviarTextoWhatsapp(waIdDePsid(chat.psid), texto, numeroDePsid(chat.psid));
     await guardar(chat.id, texto, id);
@@ -240,4 +240,19 @@ export async function recordarVisitas(): Promise<number> {
     if (canales.length) n++;
   }
   return n;
+}
+
+/**
+ * El aviso de visita reprogramada (visitaAsesor.ts) ya le dijo al cliente el
+ * día y la hora: si la visita nueva cae dentro de la ventana de la víspera,
+ * se anota como enviada para no mandarle otro correo minutos después.
+ * El del mismo día sí sale.
+ */
+export async function visperaCubiertaPorAviso(leadId: string, visita: Date, canales: string[]) {
+  const ms = visita.getTime() - Date.now();
+  if (ms > 26 * HORA || ms <= 5 * HORA) return;
+  const nota = `${ETIQUETA.vispera} · ${claveVisita(visita)} · cubierta por el aviso de visita reprogramada (${canales.join(" y ")})`;
+  await prisma.$executeRaw`
+    INSERT INTO lead_seguimientos (lead_id, usuario_id, tipo, resultado, nota)
+    VALUES (${leadId}, NULL, 'NOTA', ${RESULTADO}, ${nota})`;
 }

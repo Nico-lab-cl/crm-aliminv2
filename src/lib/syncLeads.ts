@@ -48,7 +48,7 @@ function esRegistroDuplicado(error: any) {
  * con la zona del servidor, y el contenedor corre en UTC: la visita quedaba
  * corrida 3 o 4 horas y el recordatorio de "visita en 1 hora" salia a destiempo.
  */
-function instanteEnChile(fecha: string, hora: string): Date {
+export function instanteEnChile(fecha: string, hora: string): Date {
   const [y, m, d] = fecha.split("-").map(Number);
   let [hh, mm] = hora.split(":").map(Number);
   if (!Number.isFinite(hh)) hh = 12;
