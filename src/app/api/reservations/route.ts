@@ -197,27 +197,36 @@ export async function POST(req: Request) {
       },
     });
 
-    // Update lead status to RESERVADO
-    await (prisma as any).lead.update({
-      where: { id: data.leadId },
-      data: { status: "RESERVADO" },
-    });
-
-    // Notify all admins about the new reservation
-    const admins = await (prisma as any).user.findMany({
-      where: { role: "ADMIN" },
-      select: { id: true },
-    });
-
-    const advisorName = userSession.user?.name || "Un asesor";
-    for (const admin of admins) {
-      await createNotification({
-        userId: admin.id,
-        title: "Nueva Reserva Registrada 🏠",
-        body: `${advisorName} registró una reserva para ${data.fullName}`,
-        leadId: data.leadId,
-        type: "RESERVATION",
+    // La reserva ya quedó guardada: lo que sigue no puede devolver error, o el
+    // asesor ve "Error al crear la reservación", reintenta y la duplica.
+    try {
+      await (prisma as any).lead.update({
+        where: { id: data.leadId },
+        data: { status: "RESERVADO" },
       });
+    } catch (e) {
+      console.error("Reservation POST: no se pudo marcar el lead RESERVADO:", e);
+    }
+
+    try {
+      // En la base crm "User".role es TEXT, no el enum Role del schema: un
+      // findMany({ where: { role } }) castea a "Role" y Postgres responde que el
+      // tipo no existe. Por eso se lee con SQL directo.
+      const admins = await prisma.$queryRaw<{ id: string }[]>`
+        SELECT id FROM "User" WHERE role = 'ADMIN'`;
+
+      const advisorName = userSession.user?.name || "Un asesor";
+      for (const admin of admins) {
+        await createNotification({
+          userId: admin.id,
+          title: "Nueva Reserva Registrada 🏠",
+          body: `${advisorName} registró una reserva para ${data.fullName}`,
+          leadId: data.leadId,
+          type: "RESERVATION",
+        }).catch((e) => console.error("Reservation POST: aviso a admin falló:", e));
+      }
+    } catch (e) {
+      console.error("Reservation POST: no se pudo avisar a los admins:", e);
     }
 
     return NextResponse.json(reservation, { status: 201 });

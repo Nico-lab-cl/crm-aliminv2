@@ -224,8 +224,11 @@ export default function ReservationPage({
       });
 
       if (!res.ok) {
-        const errData = await res.json();
-        throw new Error(errData.error || "Error al crear la reservación");
+        // El servidor puede responder HTML (413 del proxy, 502) en vez de JSON:
+        // se muestra el estado para saber qué pasó, no un mensaje genérico.
+        const errData = await res.json().catch(() => ({}));
+        const base = errData.error || `Error al crear la reservación (HTTP ${res.status})`;
+        throw new Error(errData.details ? `${base}: ${errData.details}` : base);
       }
 
       setSuccess(true);
