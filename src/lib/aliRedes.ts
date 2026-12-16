@@ -9,7 +9,7 @@ import { oficinaDice } from "./oficina";
 import { carpetaDeGuia, documentoParaCliente } from "./carpetasDrive";
 import { aliWhatsappActiva, enviarArchivoWhatsapp, enviarBotonWhatsapp, enviarTextoWhatsapp, marcarLeidoWhatsapp, numeroDePsid, waIdDePsid } from "./whatsapp";
 import { MAX_MENSAJES_TIKTOK, VENTANA_TIKTOK_MS, aliTiktokActiva, enviarTextoTiktok, escribiendoTiktok } from "./tiktok";
-import { enlaceWhatsappAsesor, type BotonWhatsapp } from "./whatsappAsesor";
+import { burbujaConBotonAsesor, enlaceWhatsappAsesor, type BotonWhatsapp } from "./whatsappAsesor";
 import { aliPausada, asegurarTablaPausas, pausarSiCorresponde, usaPausaHastaReactivar } from "./pausaAli";
 import {
   AUTO_SOURCE,
@@ -609,12 +609,7 @@ async function responder(a: AvisoMeta) {
       canal: RED[plataforma],
       motivo: r.derivacion?.motivo || "Ali no tenía un dato y le ofreció un asesor",
     });
-    if (botonAsesor) {
-      // Meta acepta 3 botones por mensaje: si ya hay 3 enlaces, el de WhatsApp va primero.
-      const b = r.burbujas[conOferta];
-      const enlaces = (b.match(/https?:\/\/[^\s<>"]+/g) || []).length;
-      r.burbujas[conOferta] = enlaces >= 3 ? `${botonAsesor.url}\n${b}` : `${b}\n${botonAsesor.url}`;
-    }
+    if (botonAsesor) r.burbujas[conOferta] = burbujaConBotonAsesor(r.burbujas[conOferta], botonAsesor);
   }
   const fuente = (i: number, total: number) => (r.derivacion && i === total - 1 ? HANDOFF_SOURCE : "DIRECT");
 

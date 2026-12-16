@@ -68,6 +68,8 @@ export interface BotonWhatsapp {
   url: string;
   asesorId: string;
   nombre: string;
+  /** Número del asesor a la vista: "+56 9 4877 5227". */
+  telefono: string;
   /** true si esta vez salió el push y el aviso al grupo (la primera vez en la conversación). */
   avisado: boolean;
 }
@@ -174,11 +176,38 @@ export async function enlaceWhatsappAsesor({
       consulta ? `Mi consulta: ${consulta}` : "Quiero hablar con un asesor.",
     ].join(" ");
     const q = new URLSearchParams({ ...(leadId ? { l: leadId } : {}), c: conversationId, t: texto });
-    return { url: `${base()}/wa/${asesor.slug}?${q.toString()}`, asesorId, nombre: asesor.nombre, avisado: !yaMostrado };
+    return {
+      url: `${base()}/wa/${asesor.slug}?${q.toString()}`,
+      asesorId,
+      nombre: asesor.nombre,
+      telefono: telefonoALaVista(asesor.numero),
+      avisado: !yaMostrado,
+    };
   } catch (error) {
     console.error(`[wa-asesor] No se pudo armar el botón de ${conversationId}:`, error);
     return null;
   }
+}
+
+/** "56948775227" → "+56 9 4877 5227". */
+function telefonoALaVista(numero: string) {
+  const m = numero.match(/^56(9)(\d{4})(\d{4})$/);
+  return m ? `+56 ${m[1]} ${m[2]} ${m[3]}` : `+${numero}`;
+}
+
+/**
+ * La burbuja de la oferta con el número del asesor escrito y el enlace del
+ * botón (Bárbara, 16-12-2026): hay personas que no tocan un enlace y prefieren
+ * llamar, y si el único número a la vista era otro (el "de la oficina" es el
+ * de Marcela) terminaban hablando con otro asesor. Con 3 enlaces ya en la
+ * burbuja (Meta acepta 3 botones) el de WhatsApp va primero.
+ */
+export function burbujaConBotonAsesor(texto: string, boton: BotonWhatsapp) {
+  const digitos = boton.telefono.replace(/\D/g, "");
+  const yaEsta = texto.replace(/\D/g, "").includes(digitos.slice(-8));
+  const conNumero = yaEsta ? texto : `${texto}\n📱 WhatsApp de ${boton.nombre}: ${boton.telefono}`;
+  const enlaces = (texto.match(/https?:\/\/[^\s<>"]+/g) || []).length;
+  return enlaces >= 3 ? `${boton.url}\n${conNumero}` : `${conNumero}\n${boton.url}`;
 }
 
 /** Aviso al grupo de leads (mismo canal que las derivaciones). Nunca lanza. */

@@ -12,7 +12,7 @@ import {
 } from "@/lib/ali";
 import { memoriaDelLead } from "@/lib/memoriaLead";
 import { agenteParaLead } from "@/lib/agenteIA";
-import { enlaceWhatsappAsesor } from "@/lib/whatsappAsesor";
+import { burbujaConBotonAsesor, enlaceWhatsappAsesor } from "@/lib/whatsappAsesor";
 
 export const dynamic = "force-dynamic";
 
@@ -139,7 +139,7 @@ export async function POST(req: Request) {
     const message = await prisma.message.create({
       data: {
         conversationId: conversation.id,
-        text: boton ? `${text}\n${boton.url}` : text,
+        text: boton ? burbujaConBotonAsesor(text, boton) : text,
         senderType: ALI_SENDER,
         sourceType: derivacion ? HANDOFF_SOURCE : "DIRECT",
       },
