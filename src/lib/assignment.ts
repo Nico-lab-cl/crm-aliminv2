@@ -129,6 +129,12 @@ async function tomarTurno(candidatos: string[], rueda: string = RUEDA): Promise<
  * pide a Ali hablar con una persona, van SOLO a Marcela y Orlando, por turnos
  * (mitad y mitad). Bárbara sigue en la rueda general de los leads nuevos.
  *
+ * Visitas, desde el 18-12-2026: las asigna la agenda por asesor del sitio al
+ * agendar (45% Marcela, 45% Orlando, 10% Bárbara, y Bárbara cuando los otros
+ * dos ya tienen visita a esa hora; ver src/lib/asesorVisita.ts). Esta rueda
+ * queda para los 28 puntos, "pide una persona" y las reservas antiguas que
+ * no traen asesor.
+ *
  * Aplica solo a leads sin asesor (nuevos o atendidos por Ali): si el lead ya
  * es de alguien, se queda con esa persona (lo decide quien llama).
  *

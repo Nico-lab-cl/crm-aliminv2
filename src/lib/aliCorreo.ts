@@ -771,7 +771,7 @@ export async function atenderCorreo(id: string, modo = modoAliCorreo()): Promise
     if (r.visita) {
       const cuando = `${r.visita.proyecto} el ${r.visita.fecha} a las ${r.visita.hora}`;
       await anotar(conv.id, `📅 Ali agendó por correo una visita a ${cuando}.`);
-      await pasarAlAsesor(leadId, `agendó una visita a ${cuando}`, r.visita.resumen || null);
+      await pasarAlAsesor(leadId, `agendó una visita a ${cuando}`, r.visita.resumen || null, { visita: true });
     } else if (r.derivacion) {
       const pasado = await pasarAlAsesor(leadId, `pidió un asesor por correo: ${r.derivacion.motivo}`, r.derivacion.resumen);
       if (!pasado) await avisarAsesorDelLead(leadId, `pidió un asesor por correo: ${r.derivacion.motivo}`);

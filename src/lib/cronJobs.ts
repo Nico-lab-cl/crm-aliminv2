@@ -1,6 +1,16 @@
 import prisma from "./prisma";
 import { getNextAdvisorId, isWithinAssignmentWindow, MARCELA_ID, ORLANDO_ID, BARBARA_ID } from "./assignment";
 import { createNotification } from "./notifications";
+import { asesorDeReserva } from "./asesorVisita";
+
+/**
+ * A quién le llega el recordatorio de la visita: al asesor del lead y, si la
+ * visita la hace otro (agenda por asesor, 18-12-2026), también a ese.
+ */
+async function asesoresDelRecordatorio(lead: { assignedToId: string; bookingId?: string | null }): Promise<string[]> {
+  const deLaVisita = await asesorDeReserva(lead.bookingId);
+  return deLaVisita && deLaVisita !== lead.assignedToId ? [lead.assignedToId, deLaVisita] : [lead.assignedToId];
+}
 
 export async function runProcessBacklog() {
   const { syncExternalBookings, syncExternalLeads, syncReservationLeads } = await import("./syncLeads");
@@ -103,13 +113,15 @@ export async function runVisitReminders() {
 
   for (const lead of leads1d) {
     if (lead.assignedToId) {
-      await createNotification({
-        userId: lead.assignedToId,
-        title: "🗓️ Visita mañana: confírmala",
-        body: `Mañana a las ${horaDeVisita(lead.visitDate)} tienes visita con ${[lead.firstName, lead.lastName].filter(Boolean).join(" ")} en ${lead.visitProject}. Llámalo o escríbele hoy para confirmar que viene.`,
-        leadId: lead.id,
-        type: "REMINDER",
-      });
+      for (const userId of await asesoresDelRecordatorio(lead)) {
+        await createNotification({
+          userId,
+          title: "🗓️ Visita mañana: confírmala",
+          body: `Mañana a las ${horaDeVisita(lead.visitDate)} tienes visita con ${[lead.firstName, lead.lastName].filter(Boolean).join(" ")} en ${lead.visitProject}. Llámalo o escríbele hoy para confirmar que viene.`,
+          leadId: lead.id,
+          type: "REMINDER",
+        });
+      }
       await (prisma as any).lead.update({
         where: { id: lead.id },
         data: { visitReminderSent1d: true },
@@ -127,13 +139,15 @@ export async function runVisitReminders() {
 
   for (const lead of leads1h) {
     if (lead.assignedToId) {
-      await createNotification({
-        userId: lead.assignedToId,
-        title: "⚠️ Visita en 1 Hora",
-        body: `Tienes una visita programada en menos de una hora con ${lead.firstName} en ${lead.visitProject}.`,
-        leadId: lead.id,
-        type: "REMINDER",
-      });
+      for (const userId of await asesoresDelRecordatorio(lead)) {
+        await createNotification({
+          userId,
+          title: "⚠️ Visita en 1 Hora",
+          body: `Tienes una visita programada en menos de una hora con ${lead.firstName} en ${lead.visitProject}.`,
+          leadId: lead.id,
+          type: "REMINDER",
+        });
+      }
       await (prisma as any).lead.update({
         where: { id: lead.id },
         data: { visitReminderSent1h: true },

@@ -54,10 +54,13 @@ async function pedirAlSitio(metodo: "GET" | "POST", ruta: string, cuerpo?: unkno
 /** Días con sus bloques (libre, ocupado, pasado o actual) para el calendario del asesor. */
 export async function agendaParaLead(leadId: string, usuario: Usuario, desde: string | null, dias: number) {
   await leadDelUsuario(leadId, usuario);
-  const lead = await prisma.lead.findUnique({ where: { id: leadId }, select: { bookingId: true } });
+  const lead = await prisma.lead.findUnique({ where: { id: leadId }, select: { bookingId: true, assignedToId: true } });
   const q = new URLSearchParams({ dias: String(dias) });
   if (desde && /^\d{4}-\d{2}-\d{2}$/.test(desde)) q.set("desde", desde);
   if (lead?.bookingId) q.set("bookingId", lead.bookingId);
+  // Agenda por asesor: el sitio marca ocupadas las horas en que el asesor de
+  // la visita ya tiene otra (si la reserva no lo guarda, el del lead).
+  if (lead?.assignedToId) q.set("asesorId", lead.assignedToId);
   return pedirAlSitio("GET", `?${q}`);
 }
 
@@ -140,6 +143,7 @@ export async function reprogramarVisita(
     lote: [lead.etapa, lead.lote ? (/^lote/i.test(lead.lote) ? lead.lote : `Lote ${lead.lote}`) : null].filter(Boolean).join(" · ") || null,
     fecha,
     hora,
+    asesorId: lead.assignedToId,
   });
 
   const nueva = instanteEnChile(fecha, hora);

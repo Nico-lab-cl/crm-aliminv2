@@ -1,5 +1,6 @@
 import prisma from "./prisma";
 import { BARBARA_ID, MARCELA_ID, ORLANDO_ID, getNextAdvisorId, getAsesorVisitasYPuntaje } from "./assignment";
+import { asesorDeProximaVisita } from "./asesorVisita";
 import { createNotification } from "./notifications";
 import { ALI_SENDER, DUENO_MIENTRAS_ALI, FUENTES_IA, HANDOFF_SOURCE, NOTA_PERSONA, avisarDerivacion, esFallaDeAli, pedirUnaPersona } from "./ali";
 import { ASESORES_ANUNCIABLES, enviarAlGrupo } from "./avisosWhatsappLeads";
@@ -759,7 +760,7 @@ async function responder(a: AvisoMeta) {
       // ve en la bandeja (filtroBandeja incluye los chats con visita de Ali).
       await notaDeVisitaEnFicha(leadId, plataforma, cuando, resumen);
       // La visita la guía un asesor: pasa de inmediato.
-      const pasado = await pasarAlAsesor(leadId, `agendó una visita a ${cuando}`, resumen);
+      const pasado = await pasarAlAsesor(leadId, `agendó una visita a ${cuando}`, resumen, { visita: true });
       // El lead ya era de un asesor (no lo creó Ali): se le avisa a él.
       if (!pasado) await avisarVisitaAlAsesor(leadId, plataforma, cuando, resumen);
     }
@@ -1126,13 +1127,23 @@ export async function procesarContacto(
  * o si otro proceso ya lo pasó. El cambio de dueño es atómico (updateMany
  * condicionado), así que nunca se asigna dos veces.
  */
-export async function pasarAlAsesor(leadId: string, motivo: string, resumen?: string | null): Promise<boolean> {
+export async function pasarAlAsesor(
+  leadId: string,
+  motivo: string,
+  resumen?: string | null,
+  opciones: { visita?: boolean } = {}
+): Promise<boolean> {
   try {
     const lead = await prisma.lead.findUnique({ where: { id: leadId } });
     if (!lead || lead.assignedToId !== DUENO_MIENTRAS_ALI || !FUENTES_IA.includes(lead.source || "")) return false;
 
-    // Visita, 28 puntos o pide una persona: solo Marcela u Orlando (regla del 08-12-2026).
-    const asesorId = await getAsesorVisitasYPuntaje(lead.source);
+    // Visita agendada: el asesor que eligió la agenda del sitio para esa hora
+    // (agenda por asesor, 18-12-2026: 45% Marcela, 45% Orlando, 10% Bárbara, y
+    // Bárbara si los otros dos están ocupados). 28 puntos o pide una persona:
+    // solo Marcela u Orlando (regla del 08-12-2026).
+    const asesorId =
+      (opciones.visita ? await asesorDeProximaVisita(lead.email, lead.phone) : null) ||
+      (await getAsesorVisitasYPuntaje(lead.source));
     if (!asesorId) return false;
     const r = await prisma.lead.updateMany({
       where: { id: leadId, assignedToId: DUENO_MIENTRAS_ALI },

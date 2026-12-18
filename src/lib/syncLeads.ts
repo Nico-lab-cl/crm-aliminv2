@@ -3,6 +3,7 @@ import { queryExternal } from "./externalDb";
 import externalPrisma from "./externalPrisma";
 import { getNextAdvisorId, getAsesorVisitasYPuntaje, MARCELA_ID, ORLANDO_ID, BARBARA_ID } from "./assignment";
 import { createNotification } from "./notifications";
+import { ASESORES_VISITA, asesorDeReserva } from "./asesorVisita";
 
 const NICOLAS_ID = "initial-admin-id";
 
@@ -319,6 +320,15 @@ export async function syncReservationLeads() {
   }
 }
 
+const nombresAsesor = new Map<string, string>();
+async function nombreAsesor(id: string): Promise<string> {
+  if (!nombresAsesor.has(id)) {
+    const u = await prisma.user.findUnique({ where: { id }, select: { name: true } });
+    nombresAsesor.set(id, (u?.name || "otro asesor").split(" ")[0]);
+  }
+  return nombresAsesor.get(id)!;
+}
+
 export function syncExternalBookings(opciones: OpcionesSync = {}) {
   return unaVezALaVez(`visitas-${opciones.ultimosDias ?? "todo"}`, () => syncExternalBookingsInterno(opciones));
 }
@@ -386,14 +396,18 @@ async function syncExternalBookingsInterno({ ultimosDias }: OpcionesSync) {
 
         let leadId;
         let assignedToId;
-        
+        // Agenda por asesor (18-12-2026): el sitio ya eligió quién hace la
+        // visita. Las reservas antiguas no lo tienen: rueda Marcela/Orlando.
+        const asesorVisita = await asesorDeReserva(booking.id);
+        const notaAsesor = asesorVisita ? ` · Visita a cargo de ${await nombreAsesor(asesorVisita)}` : "";
+
         if (existingLead) {
           // Keep existing advisor if already assigned (so test leads stay with Nicolas)
           assignedToId = existingLead.assignedToId;
 
-          // If not assigned yet, use round-robin
+          // If not assigned yet, el asesor de la visita
           if (!assignedToId) {
-            assignedToId = await getAsesorVisitasYPuntaje("VISITA");
+            assignedToId = asesorVisita || (await getAsesorVisitasYPuntaje("VISITA"));
           }
 
           // Update existing lead
@@ -411,7 +425,7 @@ async function syncExternalBookingsInterno({ ultimosDias }: OpcionesSync) {
               visitReminderSent1h: false,
               // Se suma a las notas que ya tenía (por ejemplo, lo que anotó Ali
               // de la conversación): antes las reemplazaba y el asesor perdía el contexto.
-              notes: [existingLead.notes, `Visita programada vía web: ${booking.proyecto} para el ${dateStr} a las ${timePart}`]
+              notes: [existingLead.notes, `Visita programada vía web: ${booking.proyecto} para el ${dateStr} a las ${timePart}${notaAsesor}`]
                 .filter(Boolean)
                 .join("\n"),
               assignedToId: assignedToId,
@@ -419,8 +433,8 @@ async function syncExternalBookingsInterno({ ultimosDias }: OpcionesSync) {
           });
           leadId = updatedLead.id;
         } else {
-          // New lead gets assigned to Marcela/Orlando in round-robin
-          assignedToId = await getAsesorVisitasYPuntaje("VISITA");
+          // Lead nuevo: queda del asesor de la visita (o rueda Marcela/Orlando si la reserva no lo trae).
+          assignedToId = asesorVisita || (await getAsesorVisitasYPuntaje("VISITA"));
 
           // Create new lead
           const newLead = await (prisma as any).lead.create({
@@ -435,7 +449,7 @@ async function syncExternalBookingsInterno({ ultimosDias }: OpcionesSync) {
               visitProject: booking.proyecto,
               status: "VISITA",
               lastActivity: "Visita programada (Web)",
-              notes: `Visita programada vía web: ${booking.proyecto} para el ${dateStr} a las ${timePart}`,
+              notes: `Visita programada vía web: ${booking.proyecto} para el ${dateStr} a las ${timePart}${notaAsesor}`,
               bookingId: booking.id,
               assignedToId: assignedToId,
             }
@@ -447,14 +461,30 @@ async function syncExternalBookingsInterno({ ultimosDias }: OpcionesSync) {
         // Solo por visitas que todavia no ocurren: una agenda vieja que aparece
         // tarde se registra igual, pero avisarla ya no le sirve a nadie.
         if (assignedToId && visitDate.getTime() > Date.now()) {
+          // La visita la hace otro asesor (el dueño estaba ocupado a esa hora):
+          // el lead sigue siendo de su asesor y les llega aviso a los dos. Un
+          // lead que atiende Ali (de Nicolás) lo pasa pasarAlAsesor con su aviso.
+          const otroHaceLaVisita = asesorVisita && asesorVisita !== assignedToId && Boolean(assignedToId) && ASESORES_VISITA.includes(assignedToId as string);
+          const quienVisita = otroHaceLaVisita ? await nombreAsesor(asesorVisita) : null;
           try {
             await createNotification({
               userId: assignedToId,
               title: "🗓️ Nueva Visita Agendada",
-              body: `${booking.nombre} agendó para ${booking.proyecto} el ${dateStr} a las ${timePart}`,
+              body: `${booking.nombre} agendó para ${booking.proyecto} el ${dateStr} a las ${timePart}${
+                quienVisita ? `. La visita la hace ${quienVisita} (tú tenías otra a esa hora); el lead sigue siendo tuyo.` : ""
+              }`,
               leadId: leadId,
               type: "VISIT",
             });
+            if (otroHaceLaVisita) {
+              await createNotification({
+                userId: asesorVisita,
+                title: "🗓️ Te toca una visita",
+                body: `${booking.nombre} agendó para ${booking.proyecto} el ${dateStr} a las ${timePart}. Su asesor estaba ocupado a esa hora: la visita la haces tú.`,
+                leadId: leadId,
+                type: "VISIT",
+              });
+            }
           } catch (notifErr) {
             console.error("Failed to send booking notification:", notifErr);
           }
@@ -468,6 +498,12 @@ async function syncExternalBookingsInterno({ ultimosDias }: OpcionesSync) {
 
     console.log(`Booking sync completed. Successfully synced ${syncedCount} bookings.`);
     try {
+      const completadas = await completarAsesorDeReservas();
+      if (completadas) console.log(`[visitas] ${completadas} reservas del sitio quedaron con su asesor.`);
+    } catch (error) {
+      console.error("[visitas] No se pudo completar el asesor de las reservas:", error);
+    }
+    try {
       const canceladas = await syncVisitasCanceladas();
       if (canceladas) console.log(`[visitas] ${canceladas} visitas canceladas sacadas de la agenda.`);
     } catch (error) {
@@ -479,6 +515,32 @@ async function syncExternalBookingsInterno({ ultimosDias }: OpcionesSync) {
     console.error("Critical error during bookings sync:", error);
     return { success: false, error: error.message };
   }
+}
+
+/**
+ * Agenda por asesor (18-12-2026): las visitas futuras agendadas antes del
+ * cambio no traen asesor en el sitio, y una reserva sin asesor ocupa la hora
+ * para todo el equipo. Acá se les anota el asesor del lead (el que la hace),
+ * para que esa hora quede libre para los otros dos.
+ */
+async function completarAsesorDeReservas(): Promise<number> {
+  const res = await queryExternal(
+    `SELECT id FROM bookings WHERE status = 'confirmed' AND fecha > now() AND asesor IS NULL LIMIT 200`
+  );
+  if (!res.rows.length) return 0;
+  const leads = await prisma.lead.findMany({
+    where: { bookingId: { in: res.rows.map((r: { id: string }) => r.id) }, assignedToId: { in: ASESORES_VISITA } },
+    select: { bookingId: true, assignedToId: true },
+  });
+  let n = 0;
+  for (const l of leads) {
+    const r = await queryExternal(
+      `UPDATE bookings SET asesor = $1, asesor_motivo = 'previa' WHERE id = $2 AND asesor IS NULL`,
+      [l.assignedToId, l.bookingId]
+    );
+    n += r.rowCount || 0;
+  }
+  return n;
 }
 
 /**
