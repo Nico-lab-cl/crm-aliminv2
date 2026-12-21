@@ -20,6 +20,7 @@ export async function GET(
         assignedTo: {
           select: { name: true, image: true },
         },
+        contactedBy: { select: { name: true } },
       },
     });
     return NextResponse.json(lead);

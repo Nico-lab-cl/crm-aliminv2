@@ -364,6 +364,15 @@ export default function LeadDetailPage({ params }: { params: { id: string } }) {
         </div>
       </div>
 
+      {/* El cliente ya es de otro asesor: que se vea antes de los botones de
+          contacto. Los avisos de un lead sin dueño les llegan a todos, y al
+          abrirlos más tarde puede que otro ya lo haya tomado (21-12-2026). */}
+      {session?.user && !isAdmin && lead.assignedToId && lead.assignedToId !== (session.user as any).id && (
+        <div className="mx-4 mb-4 rounded-2xl border border-amber-200 bg-amber-50 p-4 text-sm font-bold text-amber-800">
+          Este cliente ya lo atiende {lead.assignedTo?.name || "otro asesor"}. No le escribas sin coordinarlo antes.
+        </div>
+      )}
+
       {/* Contact Actions */}
       <div className="grid grid-cols-1 gap-4 px-4 mb-6">
         <ContactButton 
@@ -428,7 +437,11 @@ export default function LeadDetailPage({ params }: { params: { id: string } }) {
                 lead.contacted ? "text-emerald-800" : "text-amber-800"
               )}
             >
-              {lead.contacted ? "Ya lo contactaste" : "Pendiente de contactar"}
+              {!lead.contacted
+                ? "Pendiente de contactar"
+                : lead.assignedToId && lead.assignedToId !== (session?.user as any)?.id
+                  ? "Ya fue contactado"
+                  : "Ya lo contactaste"}
             </p>
             <p className="text-[11px] text-slate-500 mt-0.5 leading-snug">
               {lead.contacted

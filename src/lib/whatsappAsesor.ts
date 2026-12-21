@@ -1,7 +1,7 @@
 import prisma from "./prisma";
 import { BARBARA_ID, MARCELA_ID, ORLANDO_ID, getNextAdvisorId } from "./assignment";
 import { createNotification } from "./notifications";
-import { ALI_SENDER, DUENO_MIENTRAS_ALI } from "./ali";
+import { ALI_SENDER, DUENO_MIENTRAS_ALI, NOTA_BOTON_ASESOR } from "./ali";
 import { enviarAlGrupo } from "./avisosWhatsappLeads";
 import { EVENTO_SOURCE, anotar } from "./respuestaAutomatica";
 
@@ -144,7 +144,7 @@ export async function enlaceWhatsappAsesor({
       const nombre = [lead?.firstName, lead?.lastName].filter(Boolean).join(" ") || conv.metaName || "Un cliente";
       // En el chat web las notas internas las vería el visitante: allá basta el push y el grupo.
       if (conv.platform !== "web")
-        await anotar(conversationId, `📲 Ali le mostró el botón de WhatsApp de ${asesor.nombre}: ${motivo}.`).catch(() => {});
+        await anotar(conversationId, `${NOTA_BOTON_ASESOR}${asesor.nombre}: ${motivo}.`).catch(() => {});
       await createNotification({
         userId: asesorId,
         title: `📲 ${nombre} puede escribirte por WhatsApp`,

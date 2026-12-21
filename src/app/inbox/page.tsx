@@ -51,8 +51,8 @@ export default function InboxPage() {
 
     const matchesProperty =
         propertyFilter === "all" ? true :
-        propertyFilter === "my_leads" ? conv.lead?.assignedToId === miId :
-        propertyFilter === "unassigned" ? !conv.lead?.assignedToId : true;
+        propertyFilter === "my_leads" ? (conv.lead?.assignedToId ?? conv.asesorAvisado?.id) === miId :
+        propertyFilter === "unassigned" ? !conv.lead?.assignedToId && !conv.asesorAvisado : true;
 
     const convDate = new Date(conv.updatedAt);
     let matchesDate = true;
@@ -240,6 +240,15 @@ export default function InboxPage() {
                       conv.messages[0] ? conv.messages[0].text : "Sin mensajes"
                     )}
                   </p>
+
+                  {/* Sin ficha todavía: a qué asesor le avisó Ali */}
+                  {!conv.lead && conv.asesorAvisado && (
+                    <div className="mt-2">
+                      <span className="px-2 py-0.5 rounded-lg text-[9px] font-black uppercase tracking-widest border bg-primary/5 border-primary/20 text-primary">
+                        {conv.asesorAvisado.id === miId ? "Tuyo" : conv.asesorAvisado.nombre}
+                      </span>
+                    </div>
+                  )}
 
                   {/* CRM Context Badges */}
                   {conv.lead && (

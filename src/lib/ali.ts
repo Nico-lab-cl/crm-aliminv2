@@ -35,6 +35,11 @@ export const FUENTES_IA = ["Instagram - IA", "Facebook - IA", "WhatsApp - IA", "
  * asesor (pedirUnaPersona). Revisión Elephant Goldfish, 15-11-2026.
  */
 export const NOTA_PERSONA = "⚠️";
+/**
+ * Comienzo de la nota que queda cuando Ali le da a la persona el WhatsApp de
+ * un asesor (lib/whatsappAsesor.ts). Después va el nombre del asesor.
+ */
+export const NOTA_BOTON_ASESOR = "📲 Ali le mostró el botón de WhatsApp de ";
 
 export interface EstadoAli {
   /** Ningún asesor escribió todavía: Ali responde. */
@@ -66,6 +71,10 @@ export function filtroBandeja(usuario: { id: string; role?: string | null }): Pr
           { messages: { some: { senderType: ALI_SENDER, sourceType: HANDOFF_SOURCE } } },
           // Ali no pudo responder o el mensaje es delicado: lo tiene que ver una persona.
           { messages: { some: { sourceType: "EVENTO", text: { startsWith: NOTA_PERSONA } } } },
+          // Ali le dio el WhatsApp de un asesor sin derivar y sin que la persona
+          // dejara sus datos: el aviso manda a responder desde la bandeja, así
+          // que el chat tiene que estar acá (Bárbara, 21-12-2026).
+          { messages: { some: { sourceType: "EVENTO", text: { startsWith: NOTA_BOTON_ASESOR } } } },
           // Ali agendó una visita: el asesor que la acompaña tiene que ver el
           // chat completo, aunque el lead no lo haya creado Ali (Nicolás, 22-11-2026).
           { messages: { some: { sourceType: "EVENTO", text: { startsWith: "📅 Ali agendó" } } } },
