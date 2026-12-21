@@ -364,8 +364,14 @@ export async function POST(req: Request) {
     // Si no tenia, se reparte como uno nuevo. Es el caso de casi todos los leads
     // de Meta: el webhook del CRM web los inserta sin asesor un instante antes
     // de que n8n los mande aca, y antes se quedaban sin asesor y sin aviso.
-    const esReingreso = reabrir && !!existingLead.assignedToId;
-    const sinDueno = reabrir && !existingLead.assignedToId;
+    //
+    // Un suscriptor del Newsletter queda a nombre de Nicolás solo para tenerlo
+    // guardado; no es un lead suyo. Si después cotiza o agenda, se reparte como
+    // uno nuevo entre los asesores (Nicolás, 21-12-2026).
+    const soloNewsletter =
+      existingLead?.source === "Newsletter" && existingLead?.assignedToId === "initial-admin-id";
+    const esReingreso = reabrir && !!existingLead.assignedToId && !soloNewsletter;
+    const sinDueno = reabrir && (!existingLead.assignedToId || soloNewsletter);
 
     let assignedToId = null;
     const userSession = session as any;

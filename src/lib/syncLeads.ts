@@ -419,7 +419,7 @@ async function syncExternalBookingsInterno({ ultimosDias }: OpcionesSync) {
         // Check if there is an existing lead with this email
         const existingLead = await (prisma as any).lead.findUnique({
           where: { email: emailLower },
-          select: { id: true, assignedToId: true, notes: true, bookingId: true, visitDate: true, visitProject: true }
+          select: { id: true, assignedToId: true, source: true, notes: true, bookingId: true, visitDate: true, visitProject: true }
         });
         const lineaVisita = `${LINEA_VISITA_WEB} ${booking.proyecto} para el ${dateStr} a las ${timePart}`;
         // Reagendó: el lead ya tenía otra reserva de la web.
@@ -436,8 +436,11 @@ async function syncExternalBookingsInterno({ ultimosDias }: OpcionesSync) {
           // Keep existing advisor if already assigned (so test leads stay with Nicolas)
           assignedToId = existingLead.assignedToId;
 
-          // If not assigned yet, el asesor de la visita
-          if (!assignedToId) {
+          // Sin asesor, o suscriptor del Newsletter que quedó a nombre de
+          // Nicolás solo para guardarlo: el lead pasa al asesor de la visita.
+          // Las agendas van a los asesores (Nicolás, 21-12-2026).
+          const soloNewsletter = existingLead.source === "Newsletter" && assignedToId === NICOLAS_ID;
+          if (!assignedToId || soloNewsletter) {
             assignedToId = asesorVisita || (await getAsesorVisitasYPuntaje("VISITA"));
           }
 
