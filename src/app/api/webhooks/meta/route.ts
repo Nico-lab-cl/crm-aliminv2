@@ -94,6 +94,12 @@ export async function POST(req: Request) {
               const mid = webhookEvent.message.mid;
               // Ecos de lo que mandó la respuesta automática: ya están guardados.
               if (isEcho && loEnvioLaRespuestaAuto(mid)) continue;
+              // Eco de una plantilla con botón (precios con enlace, guía y fotos):
+              // la manda Ali y ya está guardada, pero Instagram a veces devuelve
+              // el eco con otro id. Guardado como "asesor", Ali creía que una
+              // persona atendía y esperaba 2 h (Claudina Oyanedel, 20-12-2026:
+              // 23 ecos así desde el 18-12). Un asesor no manda plantillas.
+              if (isEcho && !webhookEvent.message.text && adjunto?.texto === "[Publicación compartida]") continue;
               if (!reclamar(mid) || (await yaGuardado(mid))) continue;
               console.log(`[DIRECT] Full PSID from ${platform}: ${psid}, type: ${senderType}`);
               // Sin texto, el adjunto queda como "[Audio]", "[Imagen]"…: antes se descartaba.

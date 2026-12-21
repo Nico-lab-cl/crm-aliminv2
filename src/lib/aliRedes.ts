@@ -370,6 +370,14 @@ function anuncioDe(postContent?: string | null): string | null {
   }
 }
 
+/**
+ * Eco de una plantilla con botón que mandó Ali, guardado como "asesor" antes
+ * del arreglo del 21-12-2026 en el webhook. No es una persona: no calla a Ali.
+ */
+function esEcoDePlantilla(m: { senderType: string; text: string }) {
+  return m.senderType === "advisor" && m.text === "[Publicación compartida]";
+}
+
 type MensajeIA = { de: "cliente" | "ali" | "asesor"; texto: string; imagenUrl?: string | null };
 
 /** Leads con el primer correo ya programado (uno por lead aunque Ali responda varias veces). */
@@ -438,7 +446,7 @@ export async function sesionDelChat(conversationId: string) {
       select: { text: true, senderType: true, sourceType: true, mediaUrl: true, createdAt: true, postContent: true },
     })
   ).reverse();
-  const conversacion = recientes.filter((m) => m.sourceType !== EVENTO_SOURCE);
+  const conversacion = recientes.filter((m) => m.sourceType !== EVENTO_SOURCE && !esEcoDePlantilla(m));
   const inicio = inicioDeSesion(conversacion);
   const sesion = conversacion.slice(inicio);
   const anuncio = [...sesion].reverse().find((m) => m.senderType === "meta" && m.sourceType === "DIRECT" && anuncioDe(m.postContent))?.postContent ?? null;
@@ -462,7 +470,7 @@ async function responder(a: AvisoMeta) {
       select: { text: true, senderType: true, sourceType: true, mediaUrl: true, createdAt: true, postContent: true },
     })
   ).reverse();
-  const conversacion = recientes.filter((m) => m.sourceType !== EVENTO_SOURCE);
+  const conversacion = recientes.filter((m) => m.sourceType !== EVENTO_SOURCE && !esEcoDePlantilla(m));
   const ultimo = conversacion[conversacion.length - 1];
   if (!ultimo || ultimo.senderType !== "meta") return;
 
@@ -1299,7 +1307,7 @@ export async function recuperarSinRespuesta() {
        AND cl.tipo = 'DIRECT'
        AND (cl.fecha AT TIME ZONE 'UTC') < now() - interval '5 minutes'
        AND (cl.fecha AT TIME ZONE 'UTC') > now() - interval '23 hours'
-       AND NOT EXISTS (SELECT 1 FROM "Message" a WHERE a."conversationId" = c.id AND a."senderType" = 'advisor')
+       AND NOT EXISTS (SELECT 1 FROM "Message" a WHERE a."conversationId" = c.id AND a."senderType" = 'advisor' AND a.text <> '[Publicación compartida]')
        AND NOT EXISTS (
          SELECT 1 FROM "Message" r
           WHERE r."conversationId" = c.id AND r."senderType" = 'ali'
@@ -1436,7 +1444,7 @@ export async function seguimientosRedes(): Promise<number> {
        AND ul.quien = 'ali' AND ul.tipo = 'DIRECT' AND ul.fecha > cl.fecha
        AND (ul.fecha AT TIME ZONE 'UTC') < now() - interval '2 hours'
        AND NOT EXISTS (
-         SELECT 1 FROM "Message" a WHERE a."conversationId" = c.id AND a."senderType" = 'advisor'
+         SELECT 1 FROM "Message" a WHERE a."conversationId" = c.id AND a."senderType" = 'advisor' AND a.text <> '[Publicación compartida]'
             AND (a."createdAt" AT TIME ZONE 'UTC') > now() - interval '7 days'
        )
        AND NOT EXISTS (
