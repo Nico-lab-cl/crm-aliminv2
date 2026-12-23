@@ -3,7 +3,7 @@ import { queryExternal } from "./externalDb";
 import externalPrisma from "./externalPrisma";
 import { getNextAdvisorId, getAsesorVisitasYPuntaje, MARCELA_ID, ORLANDO_ID, BARBARA_ID } from "./assignment";
 import { createNotification } from "./notifications";
-import { ASESORES_VISITA, asesorDeReserva } from "./asesorVisita";
+import { ASESORES_VISITA, asesorDeReserva, duenoConVisita } from "./asesorVisita";
 
 const NICOLAS_ID = "initial-admin-id";
 
@@ -321,7 +321,7 @@ export async function syncReservationLeads() {
 }
 
 const nombresAsesor = new Map<string, string>();
-async function nombreAsesor(id: string): Promise<string> {
+export async function nombreAsesor(id: string): Promise<string> {
   if (!nombresAsesor.has(id)) {
     const u = await prisma.user.findUnique({ where: { id }, select: { name: true } });
     nombresAsesor.set(id, (u?.name || "otro asesor").split(" ")[0]);
@@ -329,28 +329,12 @@ async function nombreAsesor(id: string): Promise<string> {
   return nombresAsesor.get(id)!;
 }
 
-const LINEA_VISITA_WEB = "Visita programada vía web:";
+export const LINEA_VISITA_WEB = "Visita programada vía web:";
 
 /** Notas con la línea de la visita web cambiada por la nueva (o agregada al final). */
 export function conLineaDeVisita(notas: string | null | undefined, linea: string): string {
   const resto = (notas || "").split("\n").filter((l) => !l.startsWith(LINEA_VISITA_WEB));
   return [...resto, linea].filter((l) => l.trim()).join("\n");
-}
-
-/** ¿El asesor tiene otra visita confirmada que se cruza con esta (bloques de 1 h)? */
-async function tieneOtraVisita(asesorId: string, bookingId: string, inicio: Date): Promise<boolean> {
-  try {
-    const r = await queryExternal(
-      `SELECT 1 FROM bookings
-        WHERE status = 'confirmed' AND asesor = $1 AND id <> $2
-          AND fecha > $3::timestamptz - interval '1 hour' AND fecha < $3::timestamptz + interval '1 hour'
-        LIMIT 1`,
-      [asesorId, bookingId, inicio.toISOString()]
-    );
-    return r.rows.length > 0;
-  } catch {
-    return false;
-  }
 }
 
 function fechaCorta(d: Date): string {
@@ -419,7 +403,7 @@ async function syncExternalBookingsInterno({ ultimosDias }: OpcionesSync) {
         // Check if there is an existing lead with this email
         const existingLead = await (prisma as any).lead.findUnique({
           where: { email: emailLower },
-          select: { id: true, assignedToId: true, source: true, notes: true, bookingId: true, visitDate: true, visitProject: true }
+          select: { id: true, assignedToId: true, status: true, source: true, notes: true, bookingId: true, visitDate: true, visitProject: true }
         });
         const lineaVisita = `${LINEA_VISITA_WEB} ${booking.proyecto} para el ${dateStr} a las ${timePart}`;
         // Reagendó: el lead ya tenía otra reserva de la web.
@@ -442,6 +426,14 @@ async function syncExternalBookingsInterno({ ultimosDias }: OpcionesSync) {
           const soloNewsletter = existingLead.source === "Newsletter" && assignedToId === NICOLAS_ID;
           if (!assignedToId || soloNewsletter) {
             assignedToId = asesorVisita || (await getAsesorVisitasYPuntaje("VISITA"));
+          } else {
+            // Su asesor está ocupado a esa hora: el lead pasa a quien hace la
+            // visita, sin avisarle al anterior (Nicolás, 23-12-2026).
+            const nuevoDueno: string = await duenoConVisita(existingLead, booking.id, asesorVisita);
+            if (nuevoDueno !== assignedToId) {
+              console.log(`[visitas] El lead ${existingLead.id} pasa de ${await nombreAsesor(assignedToId)} a ${await nombreAsesor(nuevoDueno)} con la visita ${booking.id}.`);
+              assignedToId = nuevoDueno;
+            }
           }
 
           // Update existing lead
@@ -495,13 +487,11 @@ async function syncExternalBookingsInterno({ ultimosDias }: OpcionesSync) {
         // Solo por visitas que todavia no ocurren: una agenda vieja que aparece
         // tarde se registra igual, pero avisarla ya no le sirve a nadie.
         if (assignedToId && visitDate.getTime() > Date.now()) {
-          // La visita la hace otro asesor: el lead sigue siendo de su asesor y
-          // les llega aviso a los dos. Un lead que atiende Ali (de Nicolás) lo
-          // pasa pasarAlAsesor con su aviso. "Tenías otra a esa hora" solo si es
-          // verdad: la visita también puede llegarle a otro por la rueda.
+          // Un lead que atiende Ali (de Nicolás) lo pasa pasarAlAsesor con su
+          // aviso. Si la visita la hace otro y el lead no cambió de manos (ver
+          // duenoConVisita), les llega aviso a los dos.
           const otroHaceLaVisita = asesorVisita && asesorVisita !== assignedToId && Boolean(assignedToId) && ASESORES_VISITA.includes(assignedToId as string);
           const quienVisita = otroHaceLaVisita ? await nombreAsesor(asesorVisita) : null;
-          const duenoOcupado = otroHaceLaVisita ? await tieneOtraVisita(assignedToId as string, booking.id, visitDate) : false;
           const verbo = reagendo ? "reagendó su visita para" : "agendó para";
           const antes = reagendo && existingLead?.visitDate
             ? ` (antes: ${existingLead.visitProject || booking.proyecto} el ${fechaCorta(new Date(existingLead.visitDate))})`
@@ -512,7 +502,7 @@ async function syncExternalBookingsInterno({ ultimosDias }: OpcionesSync) {
               title: reagendo ? "🔁 Visita reagendada" : "🗓️ Nueva Visita Agendada",
               body: `${booking.nombre} ${verbo} ${booking.proyecto} el ${dateStr} a las ${timePart}${antes}${
                 quienVisita
-                  ? `. La visita la hace ${quienVisita}${duenoOcupado ? " (tú tenías otra a esa hora)" : ""}; el lead sigue siendo tuyo.`
+                  ? `. La visita la hace ${quienVisita}; el lead sigue siendo tuyo.`
                   : ""
               }`,
               leadId: leadId,
@@ -522,9 +512,7 @@ async function syncExternalBookingsInterno({ ultimosDias }: OpcionesSync) {
               await createNotification({
                 userId: asesorVisita,
                 title: "🗓️ Te toca una visita",
-                body: `${booking.nombre} ${verbo} ${booking.proyecto} el ${dateStr} a las ${timePart}. ${
-                  duenoOcupado ? "Su asesor estaba ocupado a esa hora: la visita la haces tú." : "La visita la haces tú; el lead sigue siendo de su asesor."
-                }`,
+                body: `${booking.nombre} ${verbo} ${booking.proyecto} el ${dateStr} a las ${timePart}. La visita la haces tú; el lead sigue siendo de su asesor.`,
                 leadId: leadId,
                 type: "VISIT",
               });

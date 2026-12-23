@@ -653,6 +653,11 @@ function DashboardContent() {
                                 </span>
                               )}
                             </div>
+                            {visit.visitaDe && (
+                              <p className="text-[10px] font-bold text-[#9c7d1d] mt-1">
+                                {visit.laHagoYo ? `La haces tú · Lead de ${visit.assignedTo?.name || "otro asesor"}` : `La hace ${visit.visitaDe}`}
+                              </p>
+                            )}
                             {(visit.lote || visit.etapa) && (
                               <p className="text-[10px] font-bold text-slate-400 mt-1">
                                 {visit.lote && `Lote ${visit.lote}`}{visit.lote && visit.etapa && ' — '}{visit.etapa}

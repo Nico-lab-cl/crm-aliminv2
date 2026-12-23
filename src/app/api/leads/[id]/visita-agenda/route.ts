@@ -8,8 +8,9 @@ export const dynamic = "force-dynamic";
 
 /**
  * Reprogramar o cancelar la visita del lead desde la ficha (ver visitaAsesor.ts).
- * GET  ?desde=YYYY-MM-DD&dias=14 → agenda del equipo con los bloques del asesor
- * POST { accion: "reprogramar", fecha, hora, motivo, detalle? }
+ * GET  ?desde=YYYY-MM-DD&dias=14&tomar=1 → agenda del equipo con los bloques del asesor
+ * POST { accion: "reprogramar", fecha, hora, motivo, detalle?, tomar? }
+ * tomar: la visita la tiene otro asesor y pasa al dueño del lead.
  * POST { accion: "cancelar", motivo, detalle? }
  * Solo el asesor del lead o un administrador.
  */
@@ -31,7 +32,7 @@ export async function GET(req: Request, { params }: { params: { id: string } }) 
   const url = new URL(req.url);
   const dias = Math.min(Math.max(Math.trunc(Number(url.searchParams.get("dias")) || 14), 1), 42);
   try {
-    return NextResponse.json(await agendaParaLead(params.id, usuario, url.searchParams.get("desde"), dias));
+    return NextResponse.json(await agendaParaLead(params.id, usuario, url.searchParams.get("desde"), dias, url.searchParams.get("tomar") === "1"));
   } catch (error) {
     return respuestaDeError(error, "leer la agenda");
   }

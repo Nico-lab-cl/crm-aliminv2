@@ -214,29 +214,37 @@ function HojaReprogramar({ lead, visita, onCerrar, onCambio }: { lead: Props["le
   const [detalle, setDetalle] = useState("");
   const [enviando, setEnviando] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [hecho, setHecho] = useState<{ canales: string[]; calendario: boolean; fecha: Date } | null>(null);
+  const [hecho, setHecho] = useState<{ canales: string[]; calendario: boolean; fecha: Date; asesorVisita?: string | null } | null>(null);
+  // La visita la tiene otro asesor: el dueño del lead la puede tomar (viene del servidor).
+  const [asesores, setAsesores] = useState<{ dueno: string; actual: string } | null>(null);
+  const [tomar, setTomar] = useState(true);
+  const pedido = useRef(0);
   const tira = useRef<HTMLDivElement>(null);
 
-  const cargar = useCallback(async (desde: string, agregar: boolean) => {
+  const cargar = useCallback(async (desde: string, agregar: boolean, conTomar: boolean) => {
+    // Si cambia de asesor mientras carga, solo vale la última respuesta.
+    const n = ++pedido.current;
     setCargando(true);
     setErrorAgenda(null);
     try {
-      const res = await fetch(`/api/leads/${lead.id}/visita-agenda?desde=${desde}&dias=${DIAS_POR_PAGINA}`, { cache: "no-store" });
+      const res = await fetch(`/api/leads/${lead.id}/visita-agenda?desde=${desde}&dias=${DIAS_POR_PAGINA}${conTomar ? "&tomar=1" : ""}`, { cache: "no-store" });
       const d = await res.json();
       if (!res.ok) throw new Error(d.error || "No se pudo leer la agenda");
+      if (n !== pedido.current) return [];
       setLive(d.liveCalendar !== false);
+      setAsesores(d.asesores || null);
       setDias((antes) => (agregar ? [...antes, ...d.dias] : d.dias));
       return d.dias as Dia[];
     } catch (e: any) {
-      setErrorAgenda(e.message || "No se pudo leer la agenda");
+      if (n === pedido.current) setErrorAgenda(e.message || "No se pudo leer la agenda");
       return [];
     } finally {
-      setCargando(false);
+      if (n === pedido.current) setCargando(false);
     }
   }, [lead.id]);
 
   useEffect(() => {
-    cargar(hoyChile(), false).then((lista) => {
+    cargar(hoyChile(), false, tomar).then((lista) => {
       // Parte en el día de la visita actual si sigue teniendo horas libres; si no, en el primero que tenga.
       const actual = diaChile(visita);
       const conLibres = (d: Dia) => d.bloques.some((b) => b.estado === "libre");
@@ -255,6 +263,15 @@ function HojaReprogramar({ lead, visita, onCerrar, onCambio }: { lead: Props["le
   const visibles = diaActual?.bloques.filter((b) => b.estado !== "pasado") || [];
   const listo = Boolean(dia && hora && motivo && (motivo !== "Otro" || detalle.trim()));
 
+  const elegirAsesor = (dueno: boolean) => {
+    if (dueno === tomar) return;
+    setTomar(dueno);
+    setHora(null);
+    setError(null);
+    setDias([]);
+    cargar(hoyChile(), false, dueno);
+  };
+
   const confirmar = async () => {
     if (!listo || enviando) return;
     setEnviando(true);
@@ -263,7 +280,7 @@ function HojaReprogramar({ lead, visita, onCerrar, onCambio }: { lead: Props["le
       const res = await fetch(`/api/leads/${lead.id}/visita-agenda`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ accion: "reprogramar", fecha: dia, hora, motivo, detalle }),
+        body: JSON.stringify({ accion: "reprogramar", fecha: dia, hora, motivo, detalle, tomar: Boolean(asesores) && tomar }),
       });
       const d = await res.json();
       if (!res.ok) {
@@ -271,13 +288,13 @@ function HojaReprogramar({ lead, visita, onCerrar, onCambio }: { lead: Props["le
         if (res.status === 409) {
           // Alguien tomó la hora: se recarga la agenda para que la vea ocupada.
           setHora(null);
-          cargar(hoyChile(), false);
+          cargar(hoyChile(), false, tomar);
         }
         return;
       }
       const fecha = new Date(d.visitDate);
-      onCambio({ visitDate: d.visitDate, status: "VISITA", visited: true });
-      setHecho({ canales: d.canales || [], calendario: d.calendario !== false, fecha });
+      onCambio({ visitDate: d.visitDate, status: "VISITA", visited: true, notas: d.notas });
+      setHecho({ canales: d.canales || [], calendario: d.calendario !== false, fecha, asesorVisita: d.asesorVisita });
     } catch {
       setError("Sin conexión. Revisa tu internet e intenta de nuevo.");
     } finally {
@@ -293,6 +310,7 @@ function HojaReprogramar({ lead, visita, onCerrar, onCambio }: { lead: Props["le
           titulo="Visita reprogramada"
           lineas={[
             `Nueva fecha: ${textoCorto(hecho.fecha)} hrs`,
+            ...(asesores && hecho.asesorVisita ? [`La visita la hace ${hecho.asesorVisita}.`] : []),
             avisoCanales(hecho.canales, "confirmarle la nueva hora"),
             ...(hecho.calendario ? [] : ["No se pudo actualizar el Google Calendar: revísalo a mano."]),
           ]}
@@ -332,6 +350,30 @@ function HojaReprogramar({ lead, visita, onCerrar, onCambio }: { lead: Props["le
         </p>
       )}
 
+      {asesores && (
+        <div className="mb-5">
+          <p className="text-[10px] font-black uppercase tracking-widest text-slate-400 mb-2">¿Quién hace la visita?</p>
+          <div className="grid grid-cols-2 gap-2">
+            {[{ dueno: true, nombre: asesores.dueno, detalle: "Asesor del lead" }, { dueno: false, nombre: asesores.actual, detalle: "La tiene ahora" }].map((o) => (
+              <button
+                key={o.detalle}
+                onClick={() => elegirAsesor(o.dueno)}
+                disabled={enviando}
+                aria-pressed={tomar === o.dueno}
+                className={clsx(
+                  "rounded-xl border py-3 px-3 text-left transition-all active:scale-[0.98]",
+                  tomar === o.dueno ? "bg-primary border-primary text-white" : "bg-white border-slate-200 text-slate-700"
+                )}
+              >
+                <span className="block text-sm font-black">{o.nombre}</span>
+                <span className={clsx("block text-[10px] mt-0.5", tomar === o.dueno ? "text-white/80" : "text-slate-400")}>{o.detalle}</span>
+              </button>
+            ))}
+          </div>
+          <p className="mt-2 text-[11px] text-slate-400">Las horas libres son las de {tomar ? asesores.dueno : asesores.actual}.</p>
+        </div>
+      )}
+
       <p className="text-[10px] font-black uppercase tracking-widest text-slate-400 mb-2">Día</p>
       <div ref={tira} className="flex gap-2 overflow-x-auto pb-2 -mx-5 px-5 snap-x">
         {dias.map((d) => {
@@ -359,7 +401,7 @@ function HojaReprogramar({ lead, visita, onCerrar, onCambio }: { lead: Props["le
         })}
         {dias.length > 0 && dias.length < 42 && (
           <button
-            onClick={() => cargar(sumarDias(dias[dias.length - 1].fecha, 1), true)}
+            onClick={() => cargar(sumarDias(dias[dias.length - 1].fecha, 1), true, tomar)}
             disabled={cargando}
             className="flex-shrink-0 w-[4.25rem] rounded-2xl border border-dashed border-slate-300 text-slate-500 text-[10px] font-black uppercase flex items-center justify-center text-center px-1"
           >
@@ -383,7 +425,7 @@ function HojaReprogramar({ lead, visita, onCerrar, onCambio }: { lead: Props["le
         ) : errorAgenda ? (
           <div className="text-sm text-red-600 bg-red-50 border border-red-100 rounded-xl p-3">
             {errorAgenda}
-            <button onClick={() => cargar(hoyChile(), false)} className="block mt-2 font-black text-xs uppercase underline">Reintentar</button>
+            <button onClick={() => cargar(hoyChile(), false, tomar)} className="block mt-2 font-black text-xs uppercase underline">Reintentar</button>
           </div>
         ) : !diaActual ? (
           <p className="text-sm text-slate-400 py-4 text-center">Elige un día.</p>

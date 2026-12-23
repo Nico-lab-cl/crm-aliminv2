@@ -1,6 +1,6 @@
 import prisma from "./prisma";
 import { BARBARA_ID, MARCELA_ID, ORLANDO_ID, getNextAdvisorId, getAsesorVisitasYPuntaje } from "./assignment";
-import { asesorDeProximaVisita } from "./asesorVisita";
+import { asesorDeProximaVisita, duenoConVisita, proximaVisita } from "./asesorVisita";
 import { createNotification } from "./notifications";
 import { ALI_SENDER, DUENO_MIENTRAS_ALI, FUENTES_IA, HANDOFF_SOURCE, NOTA_PERSONA, avisarDerivacion, esFallaDeAli, pedirUnaPersona } from "./ali";
 import { ASESORES_ANUNCIABLES, enviarAlGrupo } from "./avisosWhatsappLeads";
@@ -1222,6 +1222,8 @@ async function notaDeVisitaEnFicha(leadId: string, plataforma: Plataforma, cuand
 /**
  * La visita la agendó Ali, pero el lead ya era de un asesor (no lo creó
  * Ali, así que pasarAlAsesor no lo mueve): push a ese asesor con el resumen.
+ * Si está ocupado a esa hora, el lead pasa antes a quien hace la visita y el
+ * push le llega solo a esa persona (Nicolás, 23-12-2026).
  * Si el lead no tiene asesor, la sincronización de visitas lo asigna por la
  * rueda y avisa. Nunca lanza.
  */
@@ -1229,12 +1231,21 @@ async function avisarVisitaAlAsesor(leadId: string, plataforma: Plataforma, cuan
   try {
     const lead = await prisma.lead.findUnique({
       where: { id: leadId },
-      select: { firstName: true, lastName: true, assignedToId: true },
+      select: { firstName: true, lastName: true, assignedToId: true, status: true, email: true, phone: true },
     });
     if (!lead?.assignedToId || lead.assignedToId === DUENO_MIENTRAS_ALI) return;
+    const dueno = lead.assignedToId;
+    const reserva = await proximaVisita(lead.email, lead.phone);
+    // Si la agenda no responde, lanza y no sale este push: la sincronización de
+    // visitas mueve el lead y avisa a quien corresponde.
+    const destino = reserva ? await duenoConVisita({ assignedToId: dueno, status: lead.status }, reserva.id, reserva.asesor) : dueno;
+    if (destino !== dueno) {
+      const r = await prisma.lead.updateMany({ where: { id: leadId, assignedToId: dueno }, data: { assignedToId: destino } });
+      if (!r.count) return;
+    }
     const nombre = [lead.firstName, lead.lastName].filter(Boolean).join(" ") || "Tu cliente";
     await createNotification({
-      userId: lead.assignedToId,
+      userId: destino,
       title: `🤖 Ali agendó una visita por ${RED[plataforma]}`,
       body: `${nombre} · ${cuando}${resumen ? ` · ${resumen}` : ""}`.slice(0, 300),
       leadId,

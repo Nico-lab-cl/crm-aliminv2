@@ -2,6 +2,8 @@ import { NextResponse } from "next/server";
 import { getServerSession } from "next-auth/next";
 import { authOptions } from "@/lib/auth";
 import prisma from "@/lib/prisma";
+import { asesoresDeVisitas } from "@/lib/asesorVisita";
+import { nombreAsesor } from "@/lib/syncLeads";
 
 export const dynamic = "force-dynamic";
 
@@ -41,12 +43,16 @@ export async function GET(req: Request) {
       },
     };
 
-    // Non-admin users only see their own visits
+    // Cada asesor ve las visitas de sus leads y las que hace él aunque el lead
+    // sea de otro (agenda por asesor; Marcela, 23-12-2026, no veía la suya).
+    const miId = userSession?.user?.id;
+    const asesores = await asesoresDeVisitas(startDate, endDate);
     if (userSession?.user?.role !== "ADMIN") {
-      where.assignedToId = userSession.user.id;
+      const lasQueHago = Array.from(asesores).filter(([, asesor]) => asesor === miId).map(([id]) => id);
+      where.OR = [{ assignedToId: miId }, { bookingId: { in: lasQueHago } }];
     }
 
-    const visits = await (prisma as any).lead.findMany({
+    const filas = await (prisma as any).lead.findMany({
       where,
       orderBy: { visitDate: "asc" },
       select: {
@@ -60,11 +66,21 @@ export async function GET(req: Request) {
         etapa: true,
         status: true,
         rating: true,
+        bookingId: true,
+        assignedToId: true,
         assignedTo: {
           select: { name: true },
         },
       },
     });
+
+    // Solo si la visita la hace alguien distinto del dueño del lead.
+    const visits = await Promise.all(
+      filas.map(async ({ bookingId, assignedToId, ...v }: any) => {
+        const asesor = bookingId ? asesores.get(bookingId) : undefined;
+        return { ...v, visitaDe: asesor && asesor !== assignedToId ? await nombreAsesor(asesor) : null, laHagoYo: asesor === miId };
+      })
+    );
 
     return NextResponse.json({ visits });
   } catch (error: any) {

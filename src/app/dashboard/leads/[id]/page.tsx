@@ -400,7 +400,9 @@ export default function LeadDetailPage({ params }: { params: { id: string } }) {
         lead={{ id: lead.id, visitDate: lead.visitDate, visitProject: lead.visitProject }}
         puedeEditar={isAdmin || (!!lead.assignedToId && lead.assignedToId === (session?.user as any)?.id)}
         abrirAlInicio={abrirReprogramar}
-        onCambio={(cambios) => {
+        onCambio={({ notas, ...cambios }) => {
+          // La nota de la visita cambió en el servidor: se refresca si no hay texto sin guardar.
+          if (notas) setNote((actual) => (actual === notas.antes ? notas.despues : actual));
           setLead((actual) => (actual ? { ...actual, ...cambios } : actual));
           setHistorialKey((k) => k + 1);
         }}

@@ -1,7 +1,8 @@
 import prisma from "./prisma";
 import { conAutor, ErrorPipeline, leadDelUsuario } from "./pipeline";
 import { createNotification } from "./notifications";
-import { instanteEnChile } from "./syncLeads";
+import { LINEA_VISITA_WEB, conLineaDeVisita, instanteEnChile, nombreAsesor } from "./syncLeads";
+import { ASESORES_VISITA, asesorDeReserva } from "./asesorVisita";
 import {
   MAPAS,
   RED,
@@ -22,6 +23,11 @@ import { MOTIVOS_CANCELAR, MOTIVOS_REPROGRAMAR } from "./motivosVisita";
  * y /agendar-visita. El CRM le pide al sitio (/api/crm/visita, con IA_SECRET)
  * que mueva la reserva y el evento, y solo si eso sale bien actualiza el lead,
  * deja la nota en el historial y avisa al cliente y al asesor.
+ *
+ * Si la visita le tocó a otro asesor (agenda por asesor, 18-12-2026), al
+ * reprogramar el dueño del lead puede tomarla: ve sus propias horas y la
+ * reserva queda a su nombre (Orlando, 23-12-2026: movía la visita y seguía
+ * siendo de Marcela).
  */
 
 const TZ = "America/Santiago";
@@ -52,7 +58,7 @@ async function pedirAlSitio(metodo: "GET" | "POST", ruta: string, cuerpo?: unkno
 }
 
 /** Días con sus bloques (libre, ocupado, pasado o actual) para el calendario del asesor. */
-export async function agendaParaLead(leadId: string, usuario: Usuario, desde: string | null, dias: number) {
+export async function agendaParaLead(leadId: string, usuario: Usuario, desde: string | null, dias: number, tomar = false) {
   await leadDelUsuario(leadId, usuario);
   const lead = await prisma.lead.findUnique({ where: { id: leadId }, select: { bookingId: true, assignedToId: true } });
   const q = new URLSearchParams({ dias: String(dias) });
@@ -61,7 +67,20 @@ export async function agendaParaLead(leadId: string, usuario: Usuario, desde: st
   // Agenda por asesor: el sitio marca ocupadas las horas en que el asesor de
   // la visita ya tiene otra (si la reserva no lo guarda, el del lead).
   if (lead?.assignedToId) q.set("asesorId", lead.assignedToId);
-  return pedirAlSitio("GET", `?${q}`);
+  const deLaVisita = await asesorDeReserva(lead?.bookingId);
+  const duenoId = duenoQuePuedeTomar(lead?.assignedToId, deLaVisita);
+  if (tomar && duenoId) q.set("nuevoAsesorId", duenoId);
+  const agenda = await pedirAlSitio("GET", `?${q}`);
+  // Un sitio sin este cambio no devuelve asesorId: ahí no se ofrece tomar la visita.
+  const asesores = duenoId && deLaVisita && agenda.asesorId
+    ? { dueno: await nombreAsesor(duenoId), actual: await nombreAsesor(deLaVisita) }
+    : null;
+  return { ...agenda, asesores };
+}
+
+/** El dueño del lead, si hace visitas y esta la tiene otro. */
+function duenoQuePuedeTomar(duenoId: string | null | undefined, asesorVisita: string | null): string | null {
+  return duenoId && asesorVisita && duenoId !== asesorVisita && ASESORES_VISITA.includes(duenoId) ? duenoId : null;
 }
 
 function textoFecha(d: Date) {
@@ -74,7 +93,7 @@ function nombreLead(l: { firstName?: string | null; lastName?: string | null }) 
 
 const seleccion = {
   id: true, firstName: true, lastName: true, email: true, phone: true, status: true,
-  visitDate: true, visitProject: true, lote: true, etapa: true, bookingId: true, assignedToId: true,
+  visitDate: true, visitProject: true, lote: true, etapa: true, bookingId: true, assignedToId: true, notes: true,
 } as const;
 
 function motivoValido(motivo: unknown, lista: string[], detalle: unknown) {
@@ -112,6 +131,13 @@ async function avisarCliente(
   return canales;
 }
 
+/** Aviso a quien hace la visita sin ser el dueño del lead (al dueño le avisa pushAlDueno). */
+async function pushAlDeLaVisita(asesorId: string | null, lead: { id: string; assignedToId: string | null }, usuario: Usuario, title: string, body: string) {
+  if (!asesorId || asesorId === lead.assignedToId || asesorId === usuario.id) return;
+  await createNotification({ userId: asesorId, title, body, leadId: lead.id, type: "VISIT" })
+    .catch((error) => console.error("[visita-asesor] No salió el push a quien hace la visita:", error));
+}
+
 async function pushAlDueno(lead: { id: string; assignedToId: string | null }, usuario: Usuario, title: string, body: string) {
   if (!lead.assignedToId || lead.assignedToId === usuario.id) return;
   await createNotification({ userId: lead.assignedToId, title, body, leadId: lead.id, type: "VISIT" })
@@ -121,7 +147,7 @@ async function pushAlDueno(lead: { id: string; assignedToId: string | null }, us
 export async function reprogramarVisita(
   leadId: string,
   usuario: Usuario,
-  entrada: { fecha?: unknown; hora?: unknown; motivo?: unknown; detalle?: unknown }
+  entrada: { fecha?: unknown; hora?: unknown; motivo?: unknown; detalle?: unknown; tomar?: unknown }
 ) {
   await leadDelUsuario(leadId, usuario);
   const fecha = String(entrada.fecha || "");
@@ -132,6 +158,8 @@ export async function reprogramarVisita(
   const lead = await prisma.lead.findUnique({ where: { id: leadId }, select: seleccion });
   if (!lead) throw new ErrorPipeline("El lead no existe", 404);
   if (!lead.visitProject) throw new ErrorPipeline("Este lead no tiene una visita para reprogramar.");
+  const asesorAntes = await asesorDeReserva(lead.bookingId);
+  const tomaDueno = entrada.tomar === true ? duenoQuePuedeTomar(lead.assignedToId, asesorAntes) : null;
 
   const r = await pedirAlSitio("POST", "", {
     accion: "reprogramar",
@@ -144,11 +172,23 @@ export async function reprogramarVisita(
     fecha,
     hora,
     asesorId: lead.assignedToId,
+    ...(tomaDueno ? { nuevoAsesorId: tomaDueno } : {}),
   });
+  // Lo que quedó guardado en la agenda, no lo que se pidió.
+  const asesorAhora = (await asesorDeReserva(r.bookingId)) || asesorAntes;
+  const cambioDeManos = Boolean(asesorAntes && asesorAhora && asesorAntes !== asesorAhora);
 
   const nueva = instanteEnChile(fecha, hora);
   const antes = lead.visitDate;
   const quien = usuario.name || "el asesor";
+  const nombreAhora = asesorAhora ? await nombreAsesor(asesorAhora) : null;
+  // La nota con la visita de la web queda con la fecha y el asesor nuevos.
+  const notas = (lead.notes || "").includes(LINEA_VISITA_WEB)
+    ? conLineaDeVisita(
+        lead.notes,
+        `${LINEA_VISITA_WEB} ${lead.visitProject} para el ${fecha} a las ${hora}${nombreAhora ? ` · Visita a cargo de ${nombreAhora}` : ""}`
+      )
+    : lead.notes;
 
   await conAutor({ usuarioId: usuario.id, origen: "ASESOR", motivo: `Visita reprogramada: ${motivo}` }, (tx) =>
     tx.lead.update({
@@ -159,6 +199,7 @@ export async function reprogramarVisita(
         visitDate: nueva,
         status: "VISITA",
         lastActivity: "Visita reprogramada",
+        notes: notas,
         lastNoteAt: new Date(),
         // Fecha nueva: los avisos de víspera y de 1 h al asesor parten de cero.
         visitReminderSent1d: false,
@@ -190,14 +231,26 @@ export async function reprogramarVisita(
   const de = antes ? `de ${textoFecha(antes)} a ${textoFecha(nueva)}` : `para ${textoFecha(nueva)}`;
   const aviso = canales.length ? `Cliente avisado por ${canales.join(" y ")}.` : "No se pudo avisar al cliente (sin correo ni chat abierto): llámalo.";
   const calendario = r.calendario ? "" : " Ojo: no se pudo actualizar el Google Calendar, revísalo a mano.";
-  const nota = `Visita a ${proyecto} reprogramada ${de} por ${quien}. Motivo: ${motivo}. ${aviso}${calendario}`;
+  const nota = `Visita a ${proyecto} reprogramada ${de} por ${quien}.${cambioDeManos ? ` Ahora la hace ${nombreAhora}.` : ""} Motivo: ${motivo}. ${aviso}${calendario}`;
   await prisma.$executeRaw`
     INSERT INTO lead_seguimientos (lead_id, usuario_id, tipo, resultado, nota)
     VALUES (${leadId}, ${usuario.id}, 'NOTA', 'Visita reprogramada', ${nota})`;
 
   await pushAlDueno(lead, usuario, "🔁 Visita reprogramada", `${nombreLead(lead)}: ${de} (${quien}). ${aviso}`);
+  if (cambioDeManos) {
+    await pushAlDeLaVisita(asesorAntes, lead, usuario, "🔁 Ya no te toca esta visita", `${nombreLead(lead)}, ${proyecto}${antes ? ` (${textoFecha(antes)})` : ""}: ahora la hace ${nombreAhora}. Esa hora te quedó libre.`);
+  } else {
+    await pushAlDeLaVisita(asesorAhora, lead, usuario, "🔁 Cambió una visita que haces tú", `${nombreLead(lead)}, ${proyecto}: ${de} (${quien}). La visita sigue a tu cargo.`);
+  }
 
-  return { ok: true, visitDate: nueva.toISOString(), canales, calendario: Boolean(r.calendario) };
+  return {
+    ok: true,
+    visitDate: nueva.toISOString(),
+    canales,
+    calendario: Boolean(r.calendario),
+    asesorVisita: nombreAhora,
+    notas: { antes: lead.notes || "", despues: notas || "" },
+  };
 }
 
 export async function cancelarVisita(leadId: string, usuario: Usuario, entrada: { motivo?: unknown; detalle?: unknown }) {
@@ -206,6 +259,7 @@ export async function cancelarVisita(leadId: string, usuario: Usuario, entrada: 
   const lead = await prisma.lead.findUnique({ where: { id: leadId }, select: seleccion });
   if (!lead) throw new ErrorPipeline("El lead no existe", 404);
   if (!lead.visitDate) throw new ErrorPipeline("Este lead no tiene una visita agendada.");
+  const asesorVisita = await asesorDeReserva(lead.bookingId);
 
   let calendario = true;
   if (lead.bookingId) {
@@ -257,6 +311,7 @@ export async function cancelarVisita(leadId: string, usuario: Usuario, entrada: 
     VALUES (${leadId}, ${usuario.id}, 'NOTA', 'Visita cancelada', ${nota})`;
 
   await pushAlDueno(lead, usuario, "❌ Visita cancelada", `${nombreLead(lead)}: visita del ${textoFecha(antes)} cancelada (${quien}).`);
+  await pushAlDeLaVisita(asesorVisita, lead, usuario, "❌ Visita cancelada", `${nombreLead(lead)}: la visita del ${textoFecha(antes)} que hacías tú quedó cancelada (${quien}).`);
 
   return { ok: true, canales, calendario, status: lead.status === "VISITA" ? "CONTACTADO" : lead.status };
 }
