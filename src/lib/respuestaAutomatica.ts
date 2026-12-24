@@ -67,6 +67,7 @@ Categorías:
 - lomas: pregunta o muestra interés por Lomas del Mar (o la publicación es de Lomas del Mar y pide info/precio/cuotas).
 - arena: lo mismo, pero de Arena y Sol.
 - general: pide info, precio, cuotas, ubicación, financiamiento, "+info", "me interesa", sin que se sepa el proyecto.
+- La palabra "terreno" sola o como pedido ("TERRENO", "terreno por favor", "quiero un terreno") SIEMPRE es un pedido de información, porque los videos dicen "Comenta TERRENO y te enviamos los precios": usa arena o lomas si la publicación nombra solo ese proyecto; si no, general.
 - visita: quiere ir a ver los terrenos, agendar o pregunta cuándo se puede visitar.
 - otro: reclamo, postventa, ya es cliente, pregunta que no es de compra, insulto, o algo que necesita a una persona.
 - ignorar: no pide nada: emojis, felicitaciones, "qué lindo", etiqueta a otra persona sin preguntar, spam.
@@ -85,19 +86,40 @@ const HERRAMIENTA = {
   },
 };
 
+const sinTildes = (s: string) => s.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+
+/** El proyecto de la publicación, si nombra uno solo. */
+function proyectoDePublicacion(publicacion?: string | null): Categoria {
+  const p = sinTildes(publicacion || "");
+  if (/lomas del mar/.test(p) && !/arena y sol/.test(p)) return "lomas";
+  if (/arena y sol/.test(p) && !/lomas del mar/.test(p)) return "arena";
+  return "general";
+}
+
+/*
+ * El video "verano a verano" termina con "Comenta TERRENO y te enviamos los
+ * precios" (Nicolás, 24-12-2026). Ese comentario se responde siempre, sin
+ * preguntarle a la IA: solo vale si el mensaje es la palabra con saludos o
+ * cortesías alrededor. Cualquier otra cosa ("no quiero terreno", "mi terreno",
+ * etiquetar a alguien) la sigue decidiendo el clasificador.
+ */
+const RELLENO = /^(hola|holi|buen|buenos?|buenas|dias?|tardes?|noches?|por|favor|porfa|porfis|porfavor|gracias|muchas|saludos|quiero|quisiera|un|el|los|unos)$/;
+export function soloPideTerreno(texto: string): boolean {
+  const palabras = sinTildes(texto).replace(/@alimin[\w.]*/g, " ").replace(/[^a-z@ñ\s]/g, " ").split(/\s+/).filter(Boolean);
+  const resto = palabras.filter((x) => !RELLENO.test(x));
+  return resto.length > 0 && resto.every((x) => /^ter+en+os?$/.test(x));
+}
+
 /** Respaldo sin IA (sin API key o si la API falla). */
 export function clasificarPorPalabras(texto: string, publicacion?: string | null): Categoria {
-  const t = texto.toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g, "");
-  const p = (publicacion || "").toLowerCase();
+  const t = sinTildes(texto);
   if (/reclamo|estafa|devoluc|mi lote|mi terreno|ya compre|escritura|postventa/.test(t)) return "otro";
   if (/visit|ir a ver|conocer|agend|recorr/.test(t)) return "visita";
   if (/lomas/.test(t)) return "lomas";
   if (/arena/.test(t)) return "arena";
-  if (/info|precio|valor|cuanto|cuota|credit|financ|pie|ubicac|donde|interes|disponib|\?/.test(t)) {
-    if (/lomas del mar/.test(p) && !/arena y sol/.test(p)) return "lomas";
-    if (/arena y sol/.test(p) && !/lomas del mar/.test(p)) return "arena";
-    return "general";
-  }
+  if (/info|precio|valor|cuanto|cuota|credit|financ|pie|ubicac|donde|interes|disponib|\?/.test(t)) return proyectoDePublicacion(publicacion);
+  // "quiero un terreno" es un pedido; "no quiero terreno", "vendo terreno" o "qué lindo terreno", no.
+  if (soloPideTerreno(texto) || (/\b(quiero|quisiera|busco|necesito|comprar)\b.*\bterrenos?\b/.test(t) && !/\b(no|vendo)\b/.test(t))) return proyectoDePublicacion(publicacion);
   return "ignorar";
 }
 
@@ -106,6 +128,7 @@ export async function clasificar(
   publicacion?: string | null,
   ctx?: { canal: string; conversationId: string }
 ): Promise<Categoria> {
+  if (soloPideTerreno(texto)) return proyectoDePublicacion(publicacion);
   const clave = process.env.ANTHROPIC_API_KEY;
   if (!clave) return clasificarPorPalabras(texto, publicacion);
   try {
