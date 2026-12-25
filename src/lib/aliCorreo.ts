@@ -6,7 +6,7 @@ import { avisarAlGrupo, detectarContacto, pasarAlAsesor, procesarContacto } from
 import { memoriaDelLead } from "./memoriaLead";
 import { agenteParaLead } from "./agenteIA";
 import { createNotification } from "./notifications";
-import { pausaDe } from "./pausaAli";
+import { pausaDe, pausarAli } from "./pausaAli";
 import { correoHtml, correoTexto, type Adjunto } from "./firmaCorreo";
 
 /**
@@ -18,6 +18,9 @@ import { correoHtml, correoTexto, type Adjunto } from "./firmaCorreo";
  *   1. Ruido (avisos, boletines, respuestas automáticas, invitaciones de
  *      Calendar, rebotes): se etiqueta "Ali/Ignorado" y no se toca.
  *   2. "No me manden más correos": se da de baja y no se responde.
+ *   Antes de Ali van los frenos (25-12-2026): texto repetido o demasiadas
+ *   respuestas → Ali en pausa con esa dirección; empresas con las que el
+ *   equipo ya conversa → "Ali/Revisar"; las respuestas fijas no se repiten.
  *   3. Lo demás va a Ali (el mismo motor del sitio, canal "correo"):
  *      - postventa o reclamo: respuesta cordial fija ("lo derivé a
  *        postventa") y aviso al grupo de WhatsApp "MKT | Alimin";
@@ -43,8 +46,20 @@ const SCOPE = "https://www.googleapis.com/auth/gmail.modify";
 const PERSONA_ATENDIENDO_MS = 24 * 60 * 60 * 1000;
 const POR_PASADA = 15;
 const MAX_INTENTOS = 3;
-/** Respuestas de Ali a una misma persona en 24 h antes de dejársela a una persona. */
+/**
+ * Freno anti-bucle: con este número de respuestas de Ali a una misma dirección
+ * (en 24 h o en 7 días) Ali queda en pausa con ella hasta que alguien la
+ * reactive desde el CRM web. Antes el tope de 24 h se renovaba solo cada día.
+ */
 const MAX_RESPUESTAS_DIA = 6;
+const MAX_RESPUESTAS_SEMANA = 15;
+const FRENO = "Freno automático";
+/** Avisos al grupo MKT por la misma dirección en 24 h (un robot no puede llenar el grupo). */
+const MAX_AVISOS_DIA = 3;
+/** Las respuestas fijas ("lo derivé a…") no se repiten a la misma dirección en este plazo. */
+const DIA_MS = 24 * 60 * 60 * 1000;
+const NO_REPETIR_COMERCIAL_MS = 60 * DIA_MS;
+const NO_REPETIR_POSTVENTA_MS = 7 * DIA_MS;
 
 export type ModoAliCorreo = "apagada" | "borrador" | "envio";
 
@@ -292,6 +307,26 @@ export function leerRemitente(valor: string): { nombre: string | null; email: st
   return { nombre: nombre && !nombre.includes("@") ? nombre.slice(0, 80) : null, email };
 }
 
+/** Cabecera con acentos codificados ("=?UTF-8?B?…?=") → texto. Si ya viene en texto, igual. */
+export function decodificarCabecera(valor: string) {
+  return valor
+    .replace(/(\?=)\s+(=\?)/g, "$1$2")
+    .replace(/=\?[^?]+\?([bq])\?([^?]*)\?=/gi, (_, tipo: string, dato: string) =>
+      tipo.toLowerCase() === "b"
+        ? Buffer.from(dato, "base64").toString("utf8")
+        : Buffer.from(dato.replace(/_/g, " ").replace(/=([0-9a-f]{2})/gi, (__, h: string) => String.fromCharCode(parseInt(h, 16))), "latin1").toString("utf8")
+    );
+}
+
+/**
+ * ¿El correo salió a nombre de Ali? Respuestas, recordatorios y avisos de
+ * visita llevan "Ali · Equipo Alimin"; lo que el equipo escribe a mano sale
+ * como "Alimin Inmobiliaria", y desde el CRM web, con el nombre de la persona.
+ */
+export function loMandoAli(from: string) {
+  return decodificarCabecera(from).toLowerCase().includes(NOMBRE_REMITENTE.toLowerCase());
+}
+
 async function leerCorreo(id: string): Promise<Correo> {
   const m = await gmail<MensajeGmail>(`messages/${id}?format=full`);
   const headers: Record<string, string> = {};
@@ -316,6 +351,12 @@ async function leerCorreo(id: string): Promise<Correo> {
 
 /* ── Clasificación sin IA ──────────────────────────────────────────────── */
 
+/** Asuntos y textos de sistemas que contestan solos sin declararlo en las cabeceras (Banchile Pagos, 23-12-2026). */
+const ASUNTO_AUTOMATICO =
+  /^(acus[eo] (de )?recibo|confirmaci[oó]n de (recepci[oó]n|recibo)|(hemos )?recib(imos|ido) (tu|su) (mensaje|correo|solicitud|consulta)|\[?ticket\b.{0,12}\d+)/i;
+const TEXTO_AUTOMATICO =
+  /\beste (es un )?(correo|mensaje|e-?mail)( electr[oó]nico)? (es |fue |ha sido )?(generado |enviado |una respuesta )?(de (forma|manera) )?autom[aá]tic|\bno (responda|respondas|responder|conteste|contestar)( a)? est[ea] (correo|mensaje|e-?mail|casilla|direcci[oó]n)|\b(do not|don't) reply to this|\bthis is an automat/i;
+
 /** Por qué un correo no es de una persona (o no hay que tocarlo). null si hay que atenderlo. */
 export function motivoDeRuido(c: Pick<Correo, "email" | "asunto" | "texto" | "etiquetas" | "headers">): string | null {
   const h = c.headers;
@@ -324,7 +365,9 @@ export function motivoDeRuido(c: Pick<Correo, "email" | "asunto" | "texto" | "et
     return "remitente automático";
   }
   if (h["auto-submitted"] && !/^no$/i.test(h["auto-submitted"].trim())) return "respuesta automática";
-  if (h["x-autoreply"] || h["x-autorespond"] || /^(bulk|list|junk)$/i.test((h.precedence || "").trim())) return "envío masivo o automático";
+  // Remitente vacío o "multipart/report": rebotes, acuses de lectura y contestadores.
+  if (/^\s*<\s*>\s*$/.test(h["return-path"] || "") || /^multipart\/report/i.test(h["content-type"] || "")) return "respuesta automática";
+  if (h["x-autoreply"] || h["x-autorespond"] || h["x-autoresponder"] || /^(bulk|list|junk)$/i.test((h.precedence || "").trim())) return "envío masivo o automático";
   if (h["list-unsubscribe"] || h["list-id"]) return "boletín";
   if (c.etiquetas.some((e) => ["SPAM", "TRASH", "CATEGORY_PROMOTIONS", "CATEGORY_SOCIAL", "CATEGORY_UPDATES", "CATEGORY_FORUMS"].includes(e))) {
     return "promoción, red social o aviso";
@@ -333,6 +376,9 @@ export function motivoDeRuido(c: Pick<Correo, "email" | "asunto" | "texto" | "et
   if (/^(respuesta autom[aá]tica|automatic reply|auto(matic)?[ -]?reply|fuera de la oficina|out of office|delivery status notification|undeliverable|no se ha podido entregar)/i.test(c.asunto)) {
     return "respuesta automática";
   }
+  if (ASUNTO_AUTOMATICO.test(c.asunto) || TEXTO_AUTOMATICO.test(c.texto)) return "respuesta automática";
+  // Un 👍 de Gmail llega como un correo más ("👍 Ana reaccionó a través de Gmail"): no se contesta.
+  if (c.texto.length < 250 && /(reaccion[oó] a trav[eé]s de|reacted via) gmail/i.test(c.texto)) return "reacción de Gmail";
   if (!c.texto.trim()) return "sin texto propio";
   return null;
 }
@@ -344,6 +390,22 @@ const BAJA =
 export function pideBaja(texto: string) {
   const t = texto.trim();
   return t.length < 500 && BAJA.test(t) && !t.includes("?") && !detectarContacto([t]).telefono;
+}
+
+/** Correos de personas: si el dominio no es uno de estos, escribe una empresa o institución. */
+const CORREO_PERSONAL = /@((gmail|googlemail|hotmail|outlook|live|msn|yahoo|ymail|icloud|me|mac|proton|protonmail|aol|gmx|vtr)\.[a-z.]+)$/i;
+export const esCorreoPersonal = (email: string) => CORREO_PERSONAL.test(email);
+
+/** Responde a un recordatorio o aviso de visita (asuntos de recordatorioVisita.ts y visitaAsesor.ts). */
+export const respondeAvisoDeVisita = (asunto: string) => /^((re|rv|fwd?)\s*:\s*)*(tu visita a |te esperamos hoy)/i.test(asunto.trim());
+
+/** Para comparar dos correos de un robot: sin números (folio, fecha) ni signos. */
+export const huella = (t: string) => t.toLowerCase().replace(/[^a-záéíóúüñ]+/g, " ").trim().slice(0, 600);
+
+/** El mismo texto largo que ya mandó antes. Uno corto ("Confirmo", "Sí") lo repite cualquiera. */
+export function esTextoRepetido(texto: string, anteriores: string[]) {
+  const h = huella(texto);
+  return h.length > 60 && anteriores.some((a) => huella(a) === h);
 }
 
 /* ── Mandar el correo (o dejarlo de borrador) ─────────────────────────── */
@@ -403,12 +465,16 @@ function saludo(nombre: string | null) {
   return pila ? `${s}, ${pila.charAt(0).toUpperCase()}${pila.slice(1).toLowerCase()}:` : `${s}:`;
 }
 
+/** Trozos de las respuestas fijas: con ellos se sabe si ya se mandaron (yaMandoFija). */
+const FRASE_POSTVENTA = "nuestra área de postventa";
+const FRASE_COMERCIAL = "nuestro equipo comercial";
+
 /** Respuesta fija y cordial: no promete plazos ni soluciones (eso lo ve postventa). */
 export function respuestaPostventa(nombre: string | null) {
   return [
     saludo(nombre),
     "Le escribe Ali, del equipo de Alimin. Muchas gracias por escribirnos y por contarnos su caso.",
-    "Ya derivé su mensaje a nuestra área de postventa, que lo revisará y se pondrá en contacto con usted.",
+    `Ya derivé su mensaje a ${FRASE_POSTVENTA}, que lo revisará y se pondrá en contacto con usted.`,
     "Quedo atento a cualquier consulta.",
   ].join("\n\n");
 }
@@ -419,7 +485,7 @@ export function respuestaComercial(nombre: string | null) {
   return [
     saludo(nombre),
     "Le escribe Ali, del equipo de Alimin. Muchas gracias por escribirnos y por su propuesta.",
-    "Ya la compartí con nuestro equipo comercial, que la revisará y se pondrá en contacto con usted si hay interés.",
+    `Ya la compartí con ${FRASE_COMERCIAL}, que la revisará y se pondrá en contacto con usted si hay interés.`,
     "Quedo atento a cualquier consulta.",
   ].join("\n\n");
 }
@@ -444,12 +510,12 @@ async function hayCorreoMasNuevo(c: Correo): Promise<boolean> {
   const r = await gmail<{ messages?: { id: string }[] }>(`messages?maxResults=5&q=${encodeURIComponent(q)}`);
   const otros = (r.messages || []).filter((m) => m.id !== c.id);
   if (!otros.length) return false;
-  // after: es por segundo; se confirma con la fecha real de cada uno. Una
-  // respuesta automática que Ali ya ignoró no cuenta como "correo más nuevo".
-  const ignorado = await idDeEtiqueta("ignorado");
+  // after: es por segundo; se confirma con la fecha real de cada uno. Lo que
+  // Ali va a ignorar (respuesta automática, 👍 de Gmail) no cuenta como "correo
+  // más nuevo": si contara, la consulta de antes quedaría sin respuesta.
   for (const m of otros) {
-    const x = await gmail<{ internalDate: string; labelIds?: string[] }>(`messages/${m.id}?format=minimal`);
-    if (Number(x.internalDate) > c.fecha.getTime() && !(x.labelIds || []).includes(ignorado)) return true;
+    const x = await leerCorreo(m.id);
+    if (x.fecha.getTime() > c.fecha.getTime() && !motivoDeRuido(x)) return true;
   }
   return false;
 }
@@ -478,8 +544,27 @@ async function avisarCorreoEnPausa(c: Correo, leadId: string | null, pausadaPor:
   }
 }
 
+/**
+ * Ali no logró responder y el correo queda en "Ali/Revisar". Antes solo quedaba
+ * la etiqueta: el 20-12-2026 alguien preguntó 10 cosas para comprar en Lomas
+ * del Mar y pasó 5 días sin respuesta.
+ */
+async function avisarSinRespuesta(c: Correo) {
+  await avisarMkt(
+    [
+      "⚠️ *Ali no pudo responder un correo · bienesraices@*",
+      "",
+      `*De:* ${c.nombre || "(sin nombre)"}`,
+      `*Asunto:* ${c.asunto || "(sin asunto)"}`,
+      `*Escribió:* ${c.texto.replace(/\s+/g, " ").slice(0, 300)}`,
+      "",
+      "📂 Respóndele desde el CRM web: Correo bienesraices → Ali → *Para revisar*.",
+    ].join("\n")
+  );
+}
+
 /** Aviso al grupo "MKT | Alimin" de un correo comercial (nunca al grupo de leads). */
-async function avisarComercial(c: Correo, resumen: string | null, modo: ModoAliCorreo) {
+async function avisarComercial(c: Correo, resumen: string | null, modo: ModoAliCorreo, yaRespondido = false) {
   const url = process.env.EVOLUTION_API_URL?.replace(/\/+$/, "");
   const apiKey = process.env.EVOLUTION_API_KEY;
   if (!url || !apiKey) return;
@@ -490,7 +575,9 @@ async function avisarComercial(c: Correo, resumen: string | null, modo: ModoAliC
     `*Asunto:* ${c.asunto || "(sin asunto)"}`,
     `*Qué propone:* ${(resumen || c.texto).replace(/\s+/g, " ").slice(0, 400)}`,
     "",
-    modo === "envio"
+    yaRespondido
+      ? "✋ Volvió a escribir. Ali ya le había dicho que su propuesta pasó al equipo comercial y no se lo repite: falta que alguien del equipo le responda."
+      : modo === "envio"
       ? "🤖 Ali le respondió que su propuesta pasa al equipo comercial. No se asignó a ningún asesor."
       : "🤖 Ali dejó un borrador en Gmail (falta enviarlo). No se asignó a ningún asesor.",
     `📂 En el CRM web: Correo bienesraices → Ali → *Comercial*.`,
@@ -504,7 +591,7 @@ async function avisarComercial(c: Correo, resumen: string | null, modo: ModoAliC
   }).catch((e) => console.error("[ali-correo] No salió el aviso comercial al grupo MKT:", e));
 }
 
-async function avisarPostventa(c: Correo, resumen: string | null, modo: ModoAliCorreo) {
+async function avisarPostventa(c: Correo, resumen: string | null, modo: ModoAliCorreo, yaRespondido = false) {
   const url = process.env.EVOLUTION_API_URL?.replace(/\/+$/, "");
   const apiKey = process.env.EVOLUTION_API_KEY;
   if (!url || !apiKey) return;
@@ -515,7 +602,9 @@ async function avisarPostventa(c: Correo, resumen: string | null, modo: ModoAliC
     `*Asunto:* ${c.asunto || "(sin asunto)"}`,
     `*Qué pide:* ${(resumen || c.texto).replace(/\s+/g, " ").slice(0, 350)}`,
     "",
-    modo === "envio"
+    yaRespondido
+      ? "✋ Volvió a escribir. Ali ya le había dicho que su caso pasó a postventa y no se lo repite: falta que postventa le responda."
+      : modo === "envio"
       ? "🤖 Ali ya le respondió que su caso pasa a postventa."
       : "🤖 Ali dejó en Gmail un borrador que dice que su caso pasa a postventa (falta enviarlo).",
     `📂 Está en Gmail de ${BUZON} con la etiqueta *Ali/Postventa*.`,
@@ -546,7 +635,8 @@ async function pedirAli(cuerpo: unknown): Promise<RespuestaAli> {
     method: "POST",
     headers: { "content-type": "application/json", "x-ia-secret": process.env.IA_SECRET as string },
     body: JSON.stringify(cuerpo),
-    signal: AbortSignal.timeout(55_000),
+    // Un correo con muchas preguntas tarda más que un chat (Cloudflare corta a los 100 s).
+    signal: AbortSignal.timeout(95_000),
   });
   if (!res.ok) throw new Error(`El sitio respondió ${res.status}: ${(await res.text().catch(() => "")).slice(0, 200)}`);
   const d = (await res.json()) as Partial<RespuestaAli>;
@@ -615,9 +705,95 @@ async function estadoDelHilo(c: Correo): Promise<"respondido" | "persona" | "lib
   // Una persona respondió hace poco (contando desde ahora): Ali no se mete. Si
   // ya pasó más de un día y el cliente quedó sin respuesta, lo toma Ali.
   if (!ultimo || Date.now() - fecha(ultimo) > PERSONA_ATENDIENDO_MS) return "libre";
-  // Lo último nuestro lo mandó Ali (está guardado en el CRM): sigue Ali.
+  // Lo último nuestro salió a nombre de Ali: sigue Ali. Los recordatorios y
+  // avisos de visita no se guardan en el CRM como mensaje, y por eso se tomaban
+  // por escritos por una persona: del 3 al 25-12-2026 nadie que contestó un
+  // aviso de visita recibió respuesta (Patricia: "Imposible, hay que reagendar").
+  const de = (ultimo.payload.headers || []).find((h) => h.name.toLowerCase() === "from")?.value || "";
+  if (loMandoAli(de)) return "libre";
   const deAli = await prisma.message.findFirst({ where: { sourceId: ultimo.id, senderType: ALI_SENDER }, select: { id: true } });
   return deAli ? "libre" : "persona";
+}
+
+/* ── Frenos: que Ali no quede conversando con un robot ─────────────────── */
+
+const hace = (ms: number) => new Date(Date.now() - ms);
+
+/** ¿Ali ya le mandó esta respuesta fija a la misma dirección dentro del plazo? */
+async function yaMandoFija(conversationId: string, frase: string, plazoMs: number) {
+  const m = await prisma.message.findFirst({
+    where: { conversationId, senderType: ALI_SENDER, sourceType: "DIRECT", text: { contains: frase }, createdAt: { gt: hace(plazoMs) } },
+    select: { id: true },
+  });
+  return Boolean(m);
+}
+
+/** Anota en la ficha y dice si todavía corresponde avisar al grupo (MAX_AVISOS_DIA por dirección). */
+async function anotarYVerSiAvisa(conversationId: string, nota: string): Promise<boolean> {
+  const marca = "📣 ";
+  const hoy = await prisma.message.count({
+    where: { conversationId, sourceType: "EVENTO", text: { startsWith: marca }, createdAt: { gt: hace(DIA_MS) } },
+  });
+  const avisa = hoy < MAX_AVISOS_DIA;
+  await anotar(conversationId, `${avisa ? marca : ""}${nota}${avisa ? " Aviso enviado al grupo MKT | Alimin." : " (Sin aviso al grupo: ya van varios hoy.)"}`);
+  return avisa;
+}
+
+/** Motivo para frenar (texto repetido o demasiadas respuestas), o null si se puede responder. */
+async function motivoDeFreno(conversationId: string, c: Correo): Promise<string | null> {
+  // Si alguien reactivó a Ali, se cuenta desde ahí.
+  const reactivada = await prisma.message.findFirst({
+    where: { conversationId, sourceType: "EVENTO", text: { startsWith: "▶️" } },
+    orderBy: { createdAt: "desc" },
+    select: { createdAt: true },
+  });
+  const respuestas = (ms: number) => {
+    const desde = hace(ms);
+    return prisma.message.count({
+      where: {
+        conversationId,
+        senderType: ALI_SENDER,
+        sourceType: "DIRECT",
+        createdAt: { gt: reactivada && reactivada.createdAt > desde ? reactivada.createdAt : desde },
+      },
+    });
+  };
+  const dia = await respuestas(DIA_MS);
+  if (dia >= MAX_RESPUESTAS_DIA) return `Ali ya le respondió ${dia} correos en 24 horas`;
+  const semana = await respuestas(7 * DIA_MS);
+  if (semana >= MAX_RESPUESTAS_SEMANA) return `Ali ya le respondió ${semana} correos en 7 días`;
+  if (semana > 0) {
+    const suyos = await prisma.message.findMany({
+      where: {
+        conversationId,
+        senderType: "meta",
+        sourceId: { not: c.id },
+        createdAt: { gt: reactivada && reactivada.createdAt > hace(7 * DIA_MS) ? reactivada.createdAt : hace(7 * DIA_MS) },
+      },
+      orderBy: { createdAt: "desc" },
+      take: 10,
+      select: { text: true },
+    });
+    if (esTextoRepetido(c.texto, suyos.map((m) => m.text))) return "llegó otra vez el mismo texto que Ali ya respondió";
+  }
+  return null;
+}
+
+/**
+ * Una empresa con la que el equipo ya se está escribiendo a mano (el banco, un
+ * proveedor): lo suyo es para esa persona, no para Ali. Banchile Pagos,
+ * 23-12-2026: Nicolás les pidió una certificación y Ali les contestó "gracias
+ * por su propuesta". Los correos personales no entran: ahí puede haber un cliente.
+ */
+async function conversaConElEquipo(email: string): Promise<boolean> {
+  if (esCorreoPersonal(email)) return false;
+  const r = await gmail<{ messages?: { id: string }[] }>(`messages?maxResults=10&q=${encodeURIComponent(`in:sent to:${email} newer_than:30d`)}`);
+  for (const m of r.messages || []) {
+    const x = await gmail<MensajeGmail>(`messages/${m.id}?format=metadata&metadataHeaders=From`);
+    const de = (x.payload.headers || []).find((h) => h.name.toLowerCase() === "from")?.value || "";
+    if (!loMandoAli(de)) return true;
+  }
+  return false;
 }
 
 /* ── Atender un correo ─────────────────────────────────────────────────── */
@@ -662,23 +838,15 @@ export async function atenderCorreo(id: string, modo = modoAliCorreo()): Promise
     return "guardado: hay un correo más nuevo de la misma persona";
   }
 
-  // Tope anti-bucle: si del otro lado responde un robot (o alguien insiste sin
-  // parar), Ali no se queda contestando todo el día.
-  const respuestasHoy = await prisma.message.count({
-    where: { conversationId: conv.id, senderType: ALI_SENDER, sourceType: "DIRECT", createdAt: { gt: new Date(Date.now() - 86_400_000) } },
-  });
-  if (respuestasHoy >= MAX_RESPUESTAS_DIA) {
-    await anotar(conv.id, `⚠️ Ali ya respondió ${respuestasHoy} correos a esta persona en 24 h: este queda para una persona.`);
-    await etiquetar(c.id, "revisar");
-    return "tope diario";
-  }
-
   // Alguien respondió desde el CRM web y dejó a Ali en pausa con este contacto
   // (Nicolás, 29-11-2026): Ali no contesta hasta que la reactiven.
   const pausa = await pausaDe(conv.id);
   if (pausa) {
-    // Nadie se enteraba (solo quedaba la etiqueta): aviso al grupo MKT y push al asesor del lead.
-    await avisarCorreoEnPausa(c, conv.leadId, pausa.pausadaPor);
+    // Nadie se enteraba (solo quedaba la etiqueta): aviso al grupo MKT y push al
+    // asesor del lead. Si la pausó el freno, puede ser un robot: con tope de avisos.
+    if (pausa.pausadaPor !== FRENO || (await anotarYVerSiAvisa(conv.id, "Volvió a escribir con Ali en pausa."))) {
+      await avisarCorreoEnPausa(c, conv.leadId, pausa.pausadaPor);
+    }
     await etiquetar(c.id, "pausada");
     return "Ali en pausa con este contacto";
   }
@@ -688,6 +856,46 @@ export async function atenderCorreo(id: string, modo = modoAliCorreo()): Promise
     await anotar(conv.id, "🚫 Pidió por correo no recibir más correos: quedó dado de baja de los masivos.");
     await etiquetar(c.id, "baja");
     return "baja";
+  }
+
+  // Freno anti-bucle: del otro lado responde un robot, o alguien insiste sin
+  // parar. Ali se detiene (no vuelve sola) y el equipo recibe un aviso.
+  const freno = await motivoDeFreno(conv.id, c);
+  if (freno) {
+    await pausarAli(conv.id, FRENO, `${freno}: puede ser un correo automático`);
+    if (await anotarYVerSiAvisa(conv.id, `Freno anti-bucle: ${freno}.`)) {
+      await avisarMkt(
+        [
+          "🛑 *Ali se detuvo con un correo · bienesraices@*",
+          "",
+          `*De:* ${c.nombre || "(sin nombre)"}`,
+          `*Asunto:* ${c.asunto || "(sin asunto)"}`,
+          `*Por qué:* ${freno}. Puede ser un correo automático.`,
+          "",
+          "📂 Si es una persona, respóndele o reactiva a Ali desde el CRM web: Correo bienesraices → Ali → *Ali en pausa*.",
+        ].join("\n")
+      );
+    }
+    await etiquetar(c.id, "pausada");
+    return `freno anti-bucle (${freno})`;
+  }
+
+  if (!conv.leadId && (await conversaConElEquipo(c.email))) {
+    if (await anotarYVerSiAvisa(conv.id, "Escribe una empresa con la que el equipo ya conversa: Ali no responde.")) {
+      await avisarMkt(
+        [
+          "📨 *Correo para el equipo · bienesraices@*",
+          "",
+          `*De:* ${c.nombre || "(sin nombre)"}`,
+          `*Asunto:* ${c.asunto || "(sin asunto)"}`,
+          "",
+          "Es de una empresa a la que el equipo le escribió hace poco, así que Ali no le respondió.",
+          "📂 En el CRM web: Correo bienesraices → Ali → *Para revisar*.",
+        ].join("\n")
+      );
+    }
+    await etiquetar(c.id, "revisar");
+    return "lo conversa el equipo";
   }
 
   // Lo que conversamos antes por correo, para que Ali no repita.
@@ -724,6 +932,13 @@ export async function atenderCorreo(id: string, modo = modoAliCorreo()): Promise
   const tipo = r.intencion?.tipo || null;
 
   if (tipo && TIPOS_POSTVENTA.includes(tipo)) {
+    if (await yaMandoFija(conv.id, FRASE_POSTVENTA, NO_REPETIR_POSTVENTA_MS)) {
+      if (await anotarYVerSiAvisa(conv.id, `🧾 Volvió a escribir por ${tipo}: Ali no repite la respuesta fija.`)) {
+        await avisarPostventa(c, r.intencion?.resumen || null, modo, true);
+      }
+      await etiquetar(c.id, "postventa");
+      return "postventa (ya respondido antes)";
+    }
     const texto = respuestaPostventa(nombreLead || c.nombre);
     const gmailId = await responderHilo(c, texto, [], modo);
     await guardarDeAli(conv.id, texto, gmailId, modo);
@@ -737,6 +952,14 @@ export async function atenderCorreo(id: string, modo = modoAliCorreo()): Promise
   // proveedor, gerencia): Ali responde cordial, el aviso va al grupo
   // "MKT | Alimin" y NO se crea lead ni se asigna asesor (Nicolás, 30-11-2026).
   if (tipo === "comercial") {
+    // El texto fijo va una sola vez: a Banchile y a VGP les llegó repetido (dic-2026).
+    if (await yaMandoFija(conv.id, FRASE_COMERCIAL, NO_REPETIR_COMERCIAL_MS)) {
+      if (await anotarYVerSiAvisa(conv.id, `💼 Volvió a escribir por su propuesta comercial: Ali no repite la respuesta fija. ${r.intencion?.resumen || ""}`.trim())) {
+        await avisarComercial(c, r.intencion?.resumen || null, modo, true);
+      }
+      await etiquetar(c.id, "comercial");
+      return "comercial (ya respondido antes)";
+    }
     const texto = respuestaComercial(nombreLead || c.nombre);
     const gmailId = await responderHilo(c, texto, [], modo);
     await guardarDeAli(conv.id, texto, gmailId, modo);
@@ -759,6 +982,7 @@ export async function atenderCorreo(id: string, modo = modoAliCorreo()): Promise
   const texto = r.burbujas.join("\n\n").trim();
   if (!texto) {
     await anotar(conv.id, "⚠️ Ali no pudo escribir la respuesta a este correo: queda para una persona.");
+    await avisarSinRespuesta(c);
     await etiquetar(c.id, "revisar");
     return "sin respuesta de Ali";
   }
@@ -779,6 +1003,9 @@ export async function atenderCorreo(id: string, modo = modoAliCorreo()): Promise
       // Dejó su teléfono: lo contacta un asesor por WhatsApp (la fuga más grande del análisis del 29-11).
       const pasado = await pasarAlAsesor(leadId, "dejó su teléfono por correo para que lo contacten");
       if (!pasado) await avisarAsesorDelLead(leadId, "dejó su teléfono por correo para que lo contacten");
+    } else if (respondeAvisoDeVisita(c.asunto)) {
+      // Confirma, cancela o quiere cambiar la visita: que su asesor lo sepa antes de ir.
+      await avisarAsesorDelLead(leadId, `respondió al aviso de su visita: "${c.texto.replace(/\s+/g, " ").slice(0, 140)}"`);
     }
   } else if (r.derivacion) {
     await avisarAlGrupo(`🙋 *Cliente pide un asesor · Correo*\n\n*Cliente:* ${c.nombre || "(sin nombre)"}\n*Por qué:* ${r.derivacion.motivo}`);
@@ -789,7 +1016,7 @@ export async function atenderCorreo(id: string, modo = modoAliCorreo()): Promise
 /** El lead ya era de un asesor: push a ese asesor. */
 async function avisarAsesorDelLead(leadId: string, motivo: string) {
   const lead = await prisma.lead.findUnique({ where: { id: leadId }, select: { assignedToId: true, firstName: true, lastName: true } });
-  if (!lead?.assignedToId) return;
+  if (!lead?.assignedToId || lead.assignedToId === DUENO_MIENTRAS_ALI) return;
   await createNotification({
     userId: lead.assignedToId,
     title: "📨 Tu lead escribió a bienesraices@",
@@ -882,6 +1109,7 @@ export async function revisarCorreos(): Promise<number> {
         console.error(`[ali-correo] Falló el correo ${id} (intento ${k}):`, error);
         if (k >= MAX_INTENTOS) {
           await etiquetar(id, "revisar").catch(() => {});
+          await leerCorreo(id).then(avisarSinRespuesta).catch(() => {});
           intentos.delete(id);
         }
       }

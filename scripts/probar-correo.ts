@@ -1,10 +1,10 @@
 /**
  * Prueba local de las piezas de lib/aliCorreo.ts que no tocan Gmail ni la
  * base: corte de citas, ruido, bajas, MIME y el HTML con la firma de Ali.
- *   npx ts-node --transpile-only -O '{"module":"commonjs"}' scripts/probar-correo.ts [salida.html]
+ *   npx ts-node -r tsconfig-paths/register --transpile-only -O '{"module":"commonjs","moduleResolution":"node"}' scripts/probar-correo.ts [salida.html]
  */
 import { writeFileSync } from "fs";
-import { armarMime, motivoDeRuido, pideBaja, respuestaPostventa, separarCita } from "../src/lib/aliCorreo";
+import { armarMime, esCorreoPersonal, esTextoRepetido, loMandoAli, motivoDeRuido, pideBaja, respondeAvisoDeVisita, respuestaComercial, respuestaPostventa, separarCita } from "../src/lib/aliCorreo";
 import { correoHtml } from "../src/lib/firmaCorreo";
 
 let fallas = 0;
@@ -35,6 +35,27 @@ igual("Hostinger (boletín)", motivoDeRuido({ ...base, email: "news@hostinger.co
 igual("respuesta automática", motivoDeRuido({ ...base, asunto: "Respuesta automática : Me encuentro de vacaciones" }), "respuesta automática");
 igual("Calendar aceptada", motivoDeRuido({ ...base, asunto: "Aceptada: Visita Lomas del Mar" }), "Calendar");
 igual("nuestro propio correo", motivoDeRuido({ ...base, email: "bienesraices@aliminspa.cl" }), "es nuestro");
+
+// Correos automáticos que no lo declaran y respuestas a avisos de visita (25-12-2026).
+igual("acuse automático de Banchile", motivoDeRuido({ ...base, email: "certificaciones@empresa.cl", asunto: "Acuso de Recibo Certificación", texto: "Acuso recibo de la solicitud de certificación" }), "respuesta automática");
+igual("'este es un correo automático'", motivoDeRuido({ ...base, texto: "Este es un correo generado automáticamente, por favor no responda este correo." }), "respuesta automática");
+igual("remitente vacío (rebote o contestador)", motivoDeRuido({ ...base, headers: { "return-path": "<>" } }), "respuesta automática");
+igual("👍 de Gmail", motivoDeRuido({ ...base, texto: "👍 Ana Pérez reaccionó a través de Gmail" }), "reacción de Gmail");
+igual("cliente que nombra un correo automático no es ruido", motivoDeRuido({ ...base, texto: "Me llegó un correo automático de ustedes, ¿cuál es el valor?" }), null);
+igual("cliente con n° de terreno no es ruido", motivoDeRuido({ ...base, asunto: "Solicitud terreno n° 30" }), null);
+igual("reagendar no es ruido", motivoDeRuido({ ...base, asunto: "Re: Tu visita a Lomas del Mar es mañana sábado 26 de diciembre a las 11:00", texto: "Imposible  ay que reagendar" }), null);
+igual("responde un aviso de visita", respondeAvisoDeVisita("Re: Te esperamos hoy a las 16:00 en Lomas del Mar"), true);
+igual("no es aviso de visita", respondeAvisoDeVisita("Re: Fanny, ¿te faltó agendar tu visita?"), false);
+igual("lo mandó Ali", loMandoAli("Ali · Equipo Alimin <bienesraices@aliminspa.cl>"), true);
+igual("lo mandó Ali (codificado B)", loMandoAli(`=?UTF-8?B?${Buffer.from("Ali · Equipo Alimin").toString("base64")}?= <bienesraices@aliminspa.cl>`), true);
+igual("lo mandó Ali (codificado Q)", loMandoAli("=?UTF-8?Q?Ali_=C2=B7_Equipo_Alimin?= <bienesraices@aliminspa.cl>"), true);
+igual("lo mandó el equipo a mano", loMandoAli("Alimin Inmobiliaria <bienesraices@aliminspa.cl>"), false);
+igual("lo mandó una persona desde el CRM web", loMandoAli("Marcela · Alimin <bienesraices@aliminspa.cl>"), false);
+igual("correo personal", [esCorreoPersonal("a@hotmail.cl"), esCorreoPersonal("a@banchilepagos.cl")], [true, false]);
+const robot = "Estimado cliente: su requerimiento folio 1234 fue ingresado a nuestro sistema y será revisado por un ejecutivo.";
+igual("robot repite con otro folio", esTextoRepetido(robot.replace("1234", "5678"), [robot]), true);
+igual("'Confirmo' dos veces no es un robot", esTextoRepetido("Confirmo, gracias", ["Confirmo, gracias"]), false);
+igual("respuestas fijas con su texto", [/nuestra área de postventa, que/.test(respuestaPostventa(null)), /nuestro equipo comercial, que/.test(respuestaComercial(null))], [true, true]);
 
 igual("baja: 'No quiero más sus propaganda'", pideBaja("No quiero más sus propaganda, gracias"), true);
 igual("baja: 'ese sueño ya fue'", pideBaja("Por favor ése sueño ya fue por favor no me envíes nada más 😴"), true);
