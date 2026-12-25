@@ -809,11 +809,19 @@ export async function atenderCorreo(id: string, modo = modoAliCorreo()): Promise
     return `ignorado (${ruido})`;
   }
   // Ya guardado en una pasada anterior: si Ali alcanzó a hacer algo después, listo;
-  // si esa pasada falló a medio camino, se sigue sin guardarlo de nuevo.
+  // si esa pasada falló a medio camino, se sigue sin guardarlo de nuevo. Las
+  // notas internas también llevan a Ali como autora y no cuentan: con "Ali no
+  // pudo escribir la respuesta" el correo se daba por atendido (25-12-2026).
+  // El borrador sí: queda como nota "📝".
   const previo = await prisma.message.findFirst({ where: { sourceId: c.id, senderType: "meta" }, select: { conversationId: true, createdAt: true } });
   if (previo) {
     const hecho = await prisma.message.findFirst({
-      where: { conversationId: previo.conversationId, senderType: ALI_SENDER, createdAt: { gt: previo.createdAt } },
+      where: {
+        conversationId: previo.conversationId,
+        senderType: ALI_SENDER,
+        createdAt: { gt: previo.createdAt },
+        OR: [{ sourceType: { not: "EVENTO" } }, { text: { startsWith: "📝" } }],
+      },
       select: { id: true },
     });
     if (hecho) {
@@ -981,6 +989,8 @@ export async function atenderCorreo(id: string, modo = modoAliCorreo()): Promise
 
   const texto = r.burbujas.join("\n\n").trim();
   if (!texto) {
+    // Un correo con muchas preguntas a veces vuelve vacío: se reintenta en la próxima pasada.
+    if ((intentos.get(c.id) || 0) < MAX_INTENTOS - 1) throw new Error("Ali devolvió la respuesta vacía");
     await anotar(conv.id, "⚠️ Ali no pudo escribir la respuesta a este correo: queda para una persona.");
     await avisarSinRespuesta(c);
     await etiquetar(c.id, "revisar");
