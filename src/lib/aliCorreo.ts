@@ -6,7 +6,7 @@ import { avisarAlGrupo, detectarContacto, pasarAlAsesor, procesarContacto } from
 import { memoriaDelLead } from "./memoriaLead";
 import { agenteParaLead } from "./agenteIA";
 import { createNotification } from "./notifications";
-import { pausaDe, pausarAli } from "./pausaAli";
+import { asegurarTablaPausas, pausaDe, pausarAli } from "./pausaAli";
 import { correoHtml, correoTexto, type Adjunto } from "./firmaCorreo";
 
 /**
@@ -24,7 +24,10 @@ import { correoHtml, correoTexto, type Adjunto } from "./firmaCorreo";
  *   3. Lo demás va a Ali (el mismo motor del sitio, canal "correo"):
  *      - postventa o reclamo: respuesta cordial fija ("lo derivé a
  *        postventa") y aviso al grupo de WhatsApp "MKT | Alimin";
- *      - fuera de tema (proveedores, corredores, CV): sin respuesta,
+ *      - comercial (corredores, proveedores, alianzas): un solo mensaje fijo,
+ *        aviso al grupo MKT y la dirección queda marcada: no se le vuelve a
+ *        responder (ver COMERCIAL);
+ *      - fuera de tema (spam, CV): sin respuesta,
  *        etiqueta "Ali/Revisar";
  *      - un cliente: Ali responde en el mismo hilo, con la firma de Ali, y
  *        el lead queda en el CRM (si deja su teléfono, pasa a un asesor).
@@ -54,11 +57,19 @@ const MAX_INTENTOS = 3;
 const MAX_RESPUESTAS_DIA = 6;
 const MAX_RESPUESTAS_SEMANA = 15;
 const FRENO = "Freno automático";
+/**
+ * Correo comercial (Nicolás, 25-12-2026): un solo mensaje fijo y nunca más. La
+ * dirección queda en pausa con esta marca, sin vencimiento, y sus correos ya no
+ * pasan por la IA. Si es de una empresa, vale para todo su dominio. Se saca con
+ * "Reactivar" en el CRM web.
+ */
+const COMERCIAL = "Correo comercial";
+/** El equipo se entera de que volvió a escribir, como máximo una vez al día. */
+const AVISOS_COMERCIAL_DIA = 1;
 /** Avisos al grupo MKT por la misma dirección en 24 h (un robot no puede llenar el grupo). */
 const MAX_AVISOS_DIA = 3;
 /** Las respuestas fijas ("lo derivé a…") no se repiten a la misma dirección en este plazo. */
 const DIA_MS = 24 * 60 * 60 * 1000;
-const NO_REPETIR_COMERCIAL_MS = 60 * DIA_MS;
 const NO_REPETIR_POSTVENTA_MS = 7 * DIA_MS;
 
 export type ModoAliCorreo = "apagada" | "borrador" | "envio";
@@ -467,7 +478,9 @@ function saludo(nombre: string | null) {
 
 /** Trozos de las respuestas fijas: con ellos se sabe si ya se mandaron (yaMandoFija). */
 const FRASE_POSTVENTA = "nuestra área de postventa";
-const FRASE_COMERCIAL = "nuestro equipo comercial";
+const FRASE_COMERCIAL = "Ya avisamos a nuestro equipo comercial, que revisará su propuesta";
+/** El mensaje que se mandaba hasta el 25-12-2026: quien lo recibió también queda marcado. */
+const FRASE_COMERCIAL_ANTERIOR = "Ya la compartí con nuestro equipo comercial, que la revisará";
 
 /** Respuesta fija y cordial: no promete plazos ni soluciones (eso lo ve postventa). */
 export function respuestaPostventa(nombre: string | null) {
@@ -480,13 +493,16 @@ export function respuestaPostventa(nombre: string | null) {
 }
 
 /** Aviso al grupo "MKT | Alimin". Sin correo ni teléfono del cliente: el detalle está en Gmail. */
-/** Respuesta fija a quien quiere hacer negocios con Alimin: no promete nada. */
+/**
+ * Respuesta fija a quien quiere hacer negocios con Alimin: no promete nada ni
+ * invita a seguir escribiendo (texto aprobado por Nicolás, 25-12-2026).
+ */
 export function respuestaComercial(nombre: string | null) {
   return [
     saludo(nombre),
-    "Le escribe Ali, del equipo de Alimin. Muchas gracias por escribirnos y por su propuesta.",
-    `Ya la compartí con ${FRASE_COMERCIAL}, que la revisará y se pondrá en contacto con usted si hay interés.`,
-    "Quedo atento a cualquier consulta.",
+    "Le escribe Ali, del equipo de Alimin. Gracias por escribirnos.",
+    `${FRASE_COMERCIAL}. Si hay interés, se pondrán en contacto con usted por este medio.`,
+    "Saludos cordiales.",
   ].join("\n\n");
 }
 
@@ -576,9 +592,9 @@ async function avisarComercial(c: Correo, resumen: string | null, modo: ModoAliC
     `*Qué propone:* ${(resumen || c.texto).replace(/\s+/g, " ").slice(0, 400)}`,
     "",
     yaRespondido
-      ? "✋ Volvió a escribir. Ali ya le había dicho que su propuesta pasó al equipo comercial y no se lo repite: falta que alguien del equipo le responda."
+      ? "✋ Volvió a escribir (esta persona o alguien de su empresa). Ali ya mandó el mensaje comercial y no responde más: si hay interés, contéstenle ustedes. Este aviso sale una vez al día."
       : modo === "envio"
-      ? "🤖 Ali le respondió que su propuesta pasa al equipo comercial. No se asignó a ningún asesor."
+      ? "🤖 Ali le respondió que el equipo comercial revisará su propuesta y no le escribirá más. No se asignó a ningún asesor."
       : "🤖 Ali dejó un borrador en Gmail (falta enviarlo). No se asignó a ningún asesor.",
     `📂 En el CRM web: Correo bienesraices → Ali → *Comercial*.`,
   ].join("\n");
@@ -729,14 +745,63 @@ async function yaMandoFija(conversationId: string, frase: string, plazoMs: numbe
 }
 
 /** Anota en la ficha y dice si todavía corresponde avisar al grupo (MAX_AVISOS_DIA por dirección). */
-async function anotarYVerSiAvisa(conversationId: string, nota: string): Promise<boolean> {
+async function anotarYVerSiAvisa(conversationId: string, nota: string, maximo = MAX_AVISOS_DIA): Promise<boolean> {
   const marca = "📣 ";
   const hoy = await prisma.message.count({
     where: { conversationId, sourceType: "EVENTO", text: { startsWith: marca }, createdAt: { gt: hace(DIA_MS) } },
   });
-  const avisa = hoy < MAX_AVISOS_DIA;
+  const avisa = hoy < maximo;
   await anotar(conversationId, `${avisa ? marca : ""}${nota}${avisa ? " Aviso enviado al grupo MKT | Alimin." : " (Sin aviso al grupo: ya van varios hoy.)"}`);
   return avisa;
+}
+
+/** Deja la dirección marcada como comercial: Ali no le vuelve a responder. */
+const marcarComercial = (conversationId: string) => pausarAli(conversationId, COMERCIAL, "correo comercial: ya recibió el mensaje fijo o es de esa misma empresa");
+
+/**
+ * ¿Otra persona de la misma empresa ya está marcada como comercial? No aplica a
+ * correos personales (Gmail, Hotmail…), a quien ya es lead (puede querer
+ * comprar) ni a quien el equipo le reactivó Ali.
+ */
+async function empresaComercial(conv: { id: string; leadId: string | null }, email: string): Promise<boolean> {
+  if (conv.leadId || esCorreoPersonal(email)) return false;
+  await asegurarTablaPausas();
+  const dominio = email.split("@")[1] || "";
+  const filas = await prisma.$queryRaw<{ n: number }[]>`
+    SELECT 1 AS n FROM public.ali_pausas p JOIN "Conversation" c ON c.id = p.conversation_id
+     WHERE p.pausada_por = ${COMERCIAL} AND c.platform = ${CORREO_PLATFORM}
+       AND split_part(c.psid, '@', 2) = ${dominio} LIMIT 1`;
+  if (!filas.length) return false;
+  const reactivada = await prisma.message.findFirst({
+    where: { conversationId: conv.id, sourceType: "EVENTO", text: { startsWith: "▶️" } },
+    select: { id: true },
+  });
+  return !reactivada;
+}
+
+let comercialesPreviosListos = false;
+
+/**
+ * Marca a quienes ya recibieron el mensaje comercial antes de que existiera la
+ * marca (VGP, Rappi, Banchile…). Corre una vez al arrancar; respeta a quien el
+ * equipo haya reactivado.
+ */
+async function marcarComercialesPrevios() {
+  if (comercialesPreviosListos) return;
+  const convs = await prisma.conversation.findMany({
+    where: {
+      platform: CORREO_PLATFORM,
+      messages: {
+        some: { senderType: ALI_SENDER, OR: [{ text: { contains: FRASE_COMERCIAL } }, { text: { contains: FRASE_COMERCIAL_ANTERIOR } }] },
+        none: { sourceType: "EVENTO", text: { startsWith: "▶️" } },
+      },
+    },
+    select: { id: true },
+  });
+  let n = 0;
+  for (const c of convs) if (await marcarComercial(c.id)) n++;
+  comercialesPreviosListos = true;
+  if (n) console.log(`[ali-correo] ${n} contactos comerciales anteriores quedaron marcados: Ali no les responde más.`);
 }
 
 /** Motivo para frenar (texto repetido o demasiadas respuestas), o null si se puede responder. */
@@ -849,6 +914,21 @@ export async function atenderCorreo(id: string, modo = modoAliCorreo()): Promise
   // Alguien respondió desde el CRM web y dejó a Ali en pausa con este contacto
   // (Nicolás, 29-11-2026): Ali no contesta hasta que la reactiven.
   const pausa = await pausaDe(conv.id);
+
+  // Comercial que vuelve a escribir (o alguien de su empresa): silencio. No
+  // pasa por la IA, así que un segundo correo no puede leerse como una compra.
+  if (pausa?.pausadaPor === COMERCIAL || (!pausa && (await empresaComercial(conv, c.email)))) {
+    if (!pausa) await marcarComercial(conv.id);
+    if (await anotarYVerSiAvisa(conv.id, "💼 Volvió a escribir un contacto comercial: Ali no responde.", AVISOS_COMERCIAL_DIA)) {
+      await avisarComercial(c, null, modo, true);
+    }
+    if (conv.leadId && respondeAvisoDeVisita(c.asunto)) {
+      await avisarAsesorDelLead(conv.leadId, `respondió al aviso de su visita: "${c.texto.replace(/\s+/g, " ").slice(0, 140)}"`);
+    }
+    await etiquetar(c.id, "comercial");
+    return "comercial marcado: Ali no responde";
+  }
+
   if (pausa) {
     // Nadie se enteraba (solo quedaba la etiqueta): aviso al grupo MKT y push al
     // asesor del lead. Si la pausó el freno, puede ser un robot: con tope de avisos.
@@ -960,17 +1040,10 @@ export async function atenderCorreo(id: string, modo = modoAliCorreo()): Promise
   // proveedor, gerencia): Ali responde cordial, el aviso va al grupo
   // "MKT | Alimin" y NO se crea lead ni se asigna asesor (Nicolás, 30-11-2026).
   if (tipo === "comercial") {
-    // El texto fijo va una sola vez: a Banchile y a VGP les llegó repetido (dic-2026).
-    if (await yaMandoFija(conv.id, FRASE_COMERCIAL, NO_REPETIR_COMERCIAL_MS)) {
-      if (await anotarYVerSiAvisa(conv.id, `💼 Volvió a escribir por su propuesta comercial: Ali no repite la respuesta fija. ${r.intencion?.resumen || ""}`.trim())) {
-        await avisarComercial(c, r.intencion?.resumen || null, modo, true);
-      }
-      await etiquetar(c.id, "comercial");
-      return "comercial (ya respondido antes)";
-    }
     const texto = respuestaComercial(nombreLead || c.nombre);
     const gmailId = await responderHilo(c, texto, [], modo);
     await guardarDeAli(conv.id, texto, gmailId, modo);
+    await marcarComercial(conv.id);
     await anotar(conv.id, `💼 Correo comercial (no es un comprador): no pasa a un asesor. Aviso enviado al grupo MKT | Alimin. ${r.intencion?.resumen || ""}`.trim());
     await avisarComercial(c, r.intencion?.resumen || null, modo);
     await etiquetar(c.id, "comercial", modo === "envio" ? "respondido" : "borrador");
@@ -1105,6 +1178,7 @@ export async function revisarCorreos(): Promise<number> {
       throw error;
     }
     await registrarGmailOk();
+    await marcarComercialesPrevios().catch((e) => console.error("[ali-correo] No se pudo marcar a los comerciales anteriores:", e));
     const ids = (lista.messages || []).map((m) => m.id).reverse(); // del más antiguo al más nuevo
     let n = 0;
     for (const id of ids) {

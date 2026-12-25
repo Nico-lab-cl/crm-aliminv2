@@ -55,7 +55,7 @@ igual("correo personal", [esCorreoPersonal("a@hotmail.cl"), esCorreoPersonal("a@
 const robot = "Estimado cliente: su requerimiento folio 1234 fue ingresado a nuestro sistema y será revisado por un ejecutivo.";
 igual("robot repite con otro folio", esTextoRepetido(robot.replace("1234", "5678"), [robot]), true);
 igual("'Confirmo' dos veces no es un robot", esTextoRepetido("Confirmo, gracias", ["Confirmo, gracias"]), false);
-igual("respuestas fijas con su texto", [/nuestra área de postventa, que/.test(respuestaPostventa(null)), /nuestro equipo comercial, que/.test(respuestaComercial(null))], [true, true]);
+igual("respuestas fijas con su texto", [/nuestra área de postventa, que/.test(respuestaPostventa(null)), /Ya avisamos a nuestro equipo comercial, que revisará su propuesta\. Si hay interés/.test(respuestaComercial(null)) && !/consulta/.test(respuestaComercial(null))], [true, true]);
 
 igual("baja: 'No quiero más sus propaganda'", pideBaja("No quiero más sus propaganda, gracias"), true);
 igual("baja: 'ese sueño ya fue'", pideBaja("Por favor ése sueño ya fue por favor no me envíes nada más 😴"), true);
