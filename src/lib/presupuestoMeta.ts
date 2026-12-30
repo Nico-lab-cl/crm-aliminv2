@@ -531,7 +531,7 @@ async function gastoMetaPorTipo(desde: string, hasta: string) {
 // ---------------------------------------------------------------------------
 
 /** Grupo "MKT | Alimin". PRESUPUESTO_META_PARA lo reemplaza (otro grupo o un numero). */
-const DESTINO_POR_DEFECTO = "120363386493353789@g.us";
+export const GRUPO_MKT = "120363386493353789@g.us";
 
 /**
  * Envios unicos fuera del lunes. El del 22-10-2026 fue el primero: 12 al 21
@@ -551,7 +551,7 @@ const tituloSemana = (lunes: string, domingo: string) => `💰 *Meta · semana $
 const tituloPeriodo = (desde: string, hasta: string) => `💰 *Meta · ${diaMes(desde)} al ${diaMes(hasta)}*`;
 
 /** Grupo (JID @g.us) o numero (solo digitos). Sin token de Meta, apagado. */
-function destino(valor = process.env.PRESUPUESTO_META_PARA || DESTINO_POR_DEFECTO): string | null {
+function destino(valor = process.env.PRESUPUESTO_META_PARA || GRUPO_MKT): string | null {
   if (!process.env.META_ADS_TOKEN) return null;
   const v = valor.trim();
   if (/@g\.us$/.test(v)) return v;

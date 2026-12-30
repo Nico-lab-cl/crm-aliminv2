@@ -6,6 +6,7 @@ import { ALI_SENDER, DUENO_MIENTRAS_ALI, FUENTES_IA, HANDOFF_SOURCE, NOTA_PERSON
 import { ASESORES_ANUNCIABLES, enviarAlGrupo } from "./avisosWhatsappLeads";
 import { memoriaDelLead } from "./memoriaLead";
 import { agenteParaLead } from "./agenteIA";
+import { conRezagadosAlFinal } from "./rezagados";
 import { oficinaDice } from "./oficina";
 import { carpetaDeGuia, documentoParaCliente } from "./carpetasDrive";
 import { aliWhatsappActiva, enviarArchivoWhatsapp, enviarBotonWhatsapp, enviarTextoWhatsapp, marcarLeidoWhatsapp, numeroDePsid, waIdDePsid } from "./whatsapp";
@@ -247,6 +248,25 @@ interface Turno {
 
 const turnos = new Map<string, Turno>();
 
+/**
+ * Hasta qué mensaje del cliente respondió Ali en cada chat (rezagados.ts). Lo
+ * que llegó después sigue pendiente aunque el último mensaje sea de Ali. Vive
+ * en memoria: solo importa durante los segundos en que manda su respuesta.
+ */
+const respondidoHasta = new Map<string, Date>();
+/** Intentos fallidos de responder algo rezagado: recuperarSinRespuesta no los ve, porque después hay mensajes de Ali. */
+const fallasRezagados = new Map<string, number>();
+const REINTENTO_REZAGADO_MS = 60 * 1000;
+
+function anotarRespondido(conversationId: string, hasta: Date) {
+  const limite = Date.now() - VENTANA_META_MS;
+  respondidoHasta.forEach((fecha, id) => {
+    if (fecha.getTime() < limite) respondidoHasta.delete(id);
+  });
+  respondidoHasta.set(conversationId, hasta);
+  fallasRezagados.delete(conversationId);
+}
+
 /** Espera unos segundos por si la persona manda varios mensajes seguidos. */
 function programar(a: AvisoMeta) {
   let t = turnos.get(a.conversationId);
@@ -270,9 +290,12 @@ async function correr(t: Turno) {
   t.temporizador = null;
   t.corriendo = true;
   t.pendiente = false;
+  const id = t.aviso.conversationId;
+  let resultado: ResultadoTurno | undefined;
   try {
-    await responder(t.aviso);
+    resultado = await responder(t.aviso);
   } catch (error) {
+    resultado = "falla";
     console.error(`[ali-redes] Error respondiendo ${t.aviso.conversationId}:`, error);
     await anotarFalla(t.aviso.conversationId, "error al enviar o al preparar la respuesta").catch(() => {});
   } finally {
@@ -282,8 +305,21 @@ async function correr(t: Turno) {
       // Lo que llegó mientras respondía ya es conversación por DM.
       t.aviso = { ...t.aviso, via: "dm", commentId: undefined };
       t.temporizador = setTimeout(() => correr(t), ESPERA_RAFAGA_MS);
+    } else if (resultado === "falla" && fallasRezagados.has(id)) {
+      const fallas = (fallasRezagados.get(id) || 0) + 1;
+      if (fallas < MAX_INTENTOS) {
+        fallasRezagados.set(id, fallas);
+        t.temporizador = setTimeout(() => correr(t), REINTENTO_REZAGADO_MS);
+      } else {
+        fallasRezagados.delete(id);
+        turnos.delete(id);
+        await prisma.conversation
+          .findUnique({ where: { id }, select: { leadId: true } })
+          .then((c) => pasarAPersona(id, c?.leadId || null))
+          .catch((error) => console.error(`[ali-redes] No se pudo pasar ${id} a una persona:`, error));
+      }
     } else {
-      turnos.delete(t.aviso.conversationId);
+      turnos.delete(id);
     }
   }
 }
@@ -454,7 +490,10 @@ export async function sesionDelChat(conversationId: string) {
   return { conv, recientes, conversacion, sesion, mensajes: mensajesParaAli(sesion), publicacion: anuncioDe(anuncio), memoria };
 }
 
-async function responder(a: AvisoMeta) {
+/** "falla": Ali tenía que responder y no pudo (correr decide si reintenta). */
+type ResultadoTurno = "falla";
+
+async function responder(a: AvisoMeta): Promise<ResultadoTurno | undefined> {
   const conv = await prisma.conversation.findUnique({
     where: { id: a.conversationId },
     include: { lead: { include: { assignedTo: { select: { name: true } } } } },
@@ -470,7 +509,20 @@ async function responder(a: AvisoMeta) {
       select: { text: true, senderType: true, sourceType: true, mediaUrl: true, createdAt: true, postContent: true },
     })
   ).reverse();
-  const conversacion = recientes.filter((m) => m.sourceType !== EVENTO_SOURCE && !esEcoDePlantilla(m));
+  let conversacion = recientes.filter((m) => m.sourceType !== EVENTO_SOURCE && !esEcoDePlantilla(m));
+  // Lo último es de Ali, pero la persona alcanzó a escribir mientras ella
+  // mandaba su respuesta: eso sigue sin contestar (rezagados.ts).
+  const conPendientes =
+    conversacion.length && conversacion[conversacion.length - 1].senderType === ALI_SENDER
+      ? conRezagadosAlFinal(conversacion, respondidoHasta.get(conv.id))
+      : null;
+  if (conPendientes) {
+    console.log(`[ali-redes] ${conv.id}: responde lo que llegó mientras Ali escribía.`);
+    conversacion = conPendientes;
+    if (!fallasRezagados.has(conv.id)) fallasRezagados.set(conv.id, 0);
+  } else {
+    fallasRezagados.delete(conv.id);
+  }
   const ultimo = conversacion[conversacion.length - 1];
   if (!ultimo || ultimo.senderType !== "meta") return;
 
@@ -574,7 +626,7 @@ async function responder(a: AvisoMeta) {
   } catch (error) {
     console.error(`[ali-redes] El sitio no respondió para ${conv.id}:`, error);
     await anotarFalla(conv.id, "el sitio no respondió");
-    return;
+    return "falla";
   }
 
   // Los datos se guardan aunque después falle el envío.
@@ -584,10 +636,11 @@ async function responder(a: AvisoMeta) {
     // Silencio a propósito: no es una falla ni hay que avisar a una persona.
     if (r.silencio && !r.derivacion) {
       console.log(`[ali-redes] ${conv.id}: sin respuesta a propósito (solo agradeció o reaccionó).`);
+      anotarRespondido(conv.id, ultimo.createdAt);
       return;
     }
     await anotarFalla(conv.id, "la respuesta salió vacía");
-    return;
+    return "falla";
   }
   if (await asesorEscribioDesde(conv.id, inicio)) return;
   // La persona escribió de nuevo mientras Ali pensaba (por ejemplo, mandó su
@@ -606,6 +659,8 @@ async function responder(a: AvisoMeta) {
   }
   // La pausaron mientras Ali pensaba la respuesta.
   if (await aliPausada(conv.id)) return;
+  // Desde acá salen los mensajes: lo que escriba después queda para el turno siguiente.
+  anotarRespondido(conv.id, ultimo.createdAt);
 
   let conversationId = conv.id;
   // Botón de WhatsApp del asesor (Nicolás, 14-12-2026): solo en los DM de
@@ -1536,6 +1591,8 @@ async function hacerSeguimiento(conversationId: string, numero: 1 | 2, horas: nu
   const nuevo = await prisma.message.findFirst({ where: { conversationId, senderType: "meta", createdAt: { gt: clienteAt } }, select: { id: true } });
   if (nuevo) return "cambió";
 
+  // Si la persona escribe entre un mensaje y otro del seguimiento, no se pierde.
+  anotarRespondido(conversationId, clienteAt);
   for (let i = 0; i < r.burbujas.length; i++) {
     if (i > 0) await dormir(PAUSA_ENTRE_BURBUJAS_MS);
     // Mensaje que no responde a uno recién llegado: "UPDATE" (permitido dentro de las 24 h).

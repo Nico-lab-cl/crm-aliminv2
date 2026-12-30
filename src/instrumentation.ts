@@ -198,6 +198,24 @@ export async function register() {
     }, 60 * 1000);
     timerCorreo.unref?.();
 
+    // Lo que Ali aprendió de las respuestas manuales, al grupo "MKT | Alimin"
+    // (lib/avisoAprendizaje.ts). Lo decide el CRM web.
+    const { avisarAprendizajes } = await import("./lib/avisoAprendizaje");
+    let aprendizajeEnCurso = false;
+    const timerAprendizaje = setInterval(async () => {
+      if (aprendizajeEnCurso) return;
+      aprendizajeEnCurso = true;
+      try {
+        const n = await avisarAprendizajes();
+        if (n) console.log(`[aprendizaje] Se avisaron ${n} aprendizajes de Ali al grupo.`);
+      } catch (error) {
+        console.error("[aprendizaje] Falló el aviso al grupo:", error);
+      } finally {
+        aprendizajeEnCurso = false;
+      }
+    }, CADA_MS);
+    timerAprendizaje.unref?.();
+
     // ¿Llegó a la visita? (lib/visitaRealizada.ts): push al asesor 2 h
     // después de la hora de la visita para que lo marque. Una vez por visita.
     const { preguntarVisitasPasadas } = await import("./lib/visitaRealizada");
