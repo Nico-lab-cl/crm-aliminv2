@@ -124,25 +124,23 @@ async function tomarTurno(candidatos: string[], rueda: string = RUEDA): Promise<
 }
 
 /**
- * Regla de Nicolás (08-12-2026): las visitas agendadas y los leads que suben
- * en el lead score (Ali los pasa al llegar a 28 puntos), y también quien le
- * pide a Ali hablar con una persona, van SOLO a Marcela y Orlando, por turnos
- * (mitad y mitad). Bárbara sigue en la rueda general de los leads nuevos.
+ * Regla de Nicolás (31-12-2026): los leads que Ali pasa por lead score (al
+ * llegar a 28 puntos) y quien le pide hablar con una persona se reparten 35%
+ * Marcela, 35% Orlando y 30% Bárbara (ADVISOR_WEIGHTS). Reemplaza la del
+ * 08-12-2026, que los dejaba solo para Marcela y Orlando.
  *
- * Visitas, desde el 18-12-2026: las asigna la agenda por asesor del sitio al
- * agendar (45% Marcela, 45% Orlando, 10% Bárbara, y Bárbara cuando los otros
- * dos ya tienen visita a esa hora; ver src/lib/asesorVisita.ts). Esta rueda
- * queda para los 28 puntos, "pide una persona" y las reservas antiguas que
- * no traen asesor.
+ * Visitas: las asigna la agenda por asesor del sitio al agendar, con el mismo
+ * 35/35/30 (ver src/lib/asesorVisita.ts). Esta rueda queda para los 28 puntos,
+ * "pide una persona" y las reservas antiguas que no traen asesor.
  *
  * Aplica solo a leads sin asesor (nuevos o atendidos por Ali): si el lead ya
  * es de alguien, se queda con esa persona (lo decide quien llama).
  *
- * Usa su propia fila (`rueda_visitas`) para que el turno Marcela/Orlando
- * alterne parejo y no se mezcle con la rueda de tres.
+ * Usa su propia fila (`rueda_visitas`) para que este reparto salga parejo por
+ * sí solo y no se mezcle con el de los leads nuevos (`rueda_asesores`).
  */
 const RUEDA_VISITAS = "rueda_visitas";
-const ASESORES_VISITAS = [MARCELA_ID, ORLANDO_ID];
+const ASESORES_VISITAS = [MARCELA_ID, ORLANDO_ID, BARBARA_ID];
 
 export async function getAsesorVisitasYPuntaje(source?: string | null): Promise<string | null> {
   if (!AUTO_ASSIGNMENT_ENABLED) return null;
@@ -155,7 +153,7 @@ export async function getAsesorVisitasYPuntaje(source?: string | null): Promise<
     console.log(`[Auto-Assignment] Rueda visitas -> ${ADVISORS.find((a) => a.id === elegido)?.name} (${source || "sin origen"})`);
     return elegido;
   } catch (error) {
-    console.error("[Auto-Assignment] Falló la rueda de visitas, va al azar entre Marcela y Orlando:", error);
+    console.error("[Auto-Assignment] Falló la rueda de visitas, va al azar:", error);
     return candidatos[Math.floor(Math.random() * candidatos.length)];
   }
 }

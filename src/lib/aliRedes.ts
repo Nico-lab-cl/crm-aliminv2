@@ -1201,9 +1201,8 @@ export async function pasarAlAsesor(
     if (!lead || lead.assignedToId !== DUENO_MIENTRAS_ALI || !FUENTES_IA.includes(lead.source || "")) return false;
 
     // Visita agendada: el asesor que eligió la agenda del sitio para esa hora
-    // (agenda por asesor, 18-12-2026: 45% Marcela, 45% Orlando, 10% Bárbara, y
-    // Bárbara si los otros dos están ocupados). 28 puntos o pide una persona:
-    // solo Marcela u Orlando (regla del 08-12-2026).
+    // (agenda por asesor). 28 puntos o pide una persona: la rueda de visitas.
+    // Las dos reparten 35% Marcela, 35% Orlando, 30% Bárbara (31-12-2026).
     const asesorId =
       (opciones.visita ? await asesorDeProximaVisita(lead.email, lead.phone) : null) ||
       (await getAsesorVisitasYPuntaje(lead.source));

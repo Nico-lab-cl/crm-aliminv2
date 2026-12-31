@@ -412,7 +412,7 @@ async function syncExternalBookingsInterno({ ultimosDias }: OpcionesSync) {
         let leadId;
         let assignedToId;
         // Agenda por asesor (18-12-2026): el sitio ya eligió quién hace la
-        // visita. Las reservas antiguas no lo tienen: rueda Marcela/Orlando.
+        // visita. Las reservas antiguas no lo tienen: rueda de visitas.
         const asesorVisita = await asesorDeReserva(booking.id);
         const notaAsesor = asesorVisita ? ` · Visita a cargo de ${await nombreAsesor(asesorVisita)}` : "";
 
@@ -459,7 +459,7 @@ async function syncExternalBookingsInterno({ ultimosDias }: OpcionesSync) {
           });
           leadId = updatedLead.id;
         } else {
-          // Lead nuevo: queda del asesor de la visita (o rueda Marcela/Orlando si la reserva no lo trae).
+          // Lead nuevo: queda del asesor de la visita (o de la rueda de visitas si la reserva no lo trae).
           assignedToId = asesorVisita || (await getAsesorVisitasYPuntaje("VISITA"));
 
           // Create new lead

@@ -6,8 +6,8 @@ import { BARBARA_ID, MARCELA_ID, ORLANDO_ID } from "./assignment";
  *
  * Desde la agenda por asesor, el sitio elige quién hace la visita al agendarla
  * y lo guarda en bookings.asesor (ver aliminspa: src/lib/asesores-visita.ts):
- * el dueño del lead si está libre; si no, la rueda de visitas (45% Marcela,
- * 45% Orlando, 10% Bárbara) y Bárbara cuando los otros dos están ocupados.
+ * el dueño del lead si está libre; si no, el reparto entre los que estén
+ * libres: 35% Marcela, 35% Orlando, 30% Bárbara (Nicolás, 31-12-2026).
  *
  * El lead sigue a la visita (Nicolás, 23-12-2026): si su asesor está ocupado a
  * esa hora, la visita y el lead pasan a quien la hace, sea Marcela, Orlando o
